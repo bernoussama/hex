@@ -1,0 +1,164 @@
+# Builds Hex Preview for Android from upstream anomalyco/hex dev, signed with this fork's own key and installed as
+# its own app (ly.anoma.hex.fork), then publishes it as a release here and points the android-fork channel at it,
+# so the app's built-in updater finds new builds. Runs daily (only when upstream's android/ changed) or by hand.
+name: Android fork release
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if android/ hasn't changed since the last release
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: write
+
+concurrency: android-fork-release
+
+env:
+  UPSTREAM: https://github.com/anomalyco/hex.git
+  CHANNEL: android-fork
+  APP_ID_SUFFIX: .fork
+  # Upstream's last official Hex Preview (build 2675); release notes start here until this fork has its own.
+  FIRST_BASE: b174c41f60c4e06052a89055d2693eea7f366658
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Fetch upstream dev
+        run: |
+          git init -q src && cd src
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch -q "$UPSTREAM" dev
+          git checkout -q FETCH_HEAD
+          git fetch -q --tags origin
+
+      - name: Decide whether to build
+        id: plan
+        working-directory: src
+        run: |
+          commit=$(git rev-parse HEAD)
+          build=$(git rev-list --count HEAD)
+          last=$(git tag -l 'android-fork-*' --sort=-v:refname | head -1)
+          base=$([ -n "$last" ] && git rev-list -n1 "$last" || echo "$FIRST_BASE")
+          if [ -n "$last" ] && [ "${{ inputs.force }}" != true ] && git diff --quiet "$base" HEAD -- android; then
+            echo "No android/ changes since $last; nothing to do."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git rev-parse -q --verify "refs/tags/android-fork-$build" >/dev/null; then
+            echo "android-fork-$build already exists."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          version=$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' android/app/build.gradle.kts | head -1)
+          minsdk=$(sed -n 's/^ *minSdk = \([0-9]*\)$/\1/p' android/app/build.gradle.kts | head -1)
+          git log --no-merges --format='%s' "$base..HEAD" -- android | head -60 > "$RUNNER_TEMP/notes.txt"
+          [ -s "$RUNNER_TEMP/notes.txt" ] || echo "Rebuilt from upstream ${commit:0:12}" > "$RUNNER_TEMP/notes.txt"
+          {
+            echo "skip=false"; echo "commit=$commit"; echo "build=$build"; echo "version=$version"; echo "minsdk=$minsdk"
+            echo "name=$version-preview.$build"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK parts
+        if: steps.plan.outputs.skip == 'false'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null
+
+      - uses: actions/cache@v4
+        if: steps.plan.outputs.skip == 'false'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('src/android/**/*.gradle.kts', 'src/android/gradle/**') }}
+          restore-keys: gradle-
+
+      - name: Build
+        if: steps.plan.outputs.skip == 'false'
+        working-directory: src/android
+        env:
+          KEYSTORE_B64: ${{ secrets.HEX_FORK_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.HEX_FORK_KEYSTORE_PASSWORD }}
+        run: |
+          key="$RUNNER_TEMP/key"; mkdir -p "$key"
+          echo "$KEYSTORE_B64" | base64 -d > "$key/fork.jks"
+          printf 'storeFile=fork.jks\nkeyAlias=hexfork\nstorePassword=%s\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > "$key/keystore.properties"
+          # Own app id, so it installs beside upstream's Hex Preview (signed with their key).
+          grep -q 'applicationIdSuffix = ".preview"' app/build.gradle.kts
+          sed -i "s/applicationIdSuffix = \".preview\"/applicationIdSuffix = \"$APP_ID_SUFFIX\"/" app/build.gradle.kts
+          HEX_ANDROID_PREVIEW_KEYSTORE_PROPERTIES="$key/keystore.properties" ./gradlew --no-daemon :app:assemblePreview \
+            -PhexPreviewBuild=${{ steps.plan.outputs.build }} \
+            -PhexPreviewChannel=https://raw.githubusercontent.com/${{ github.repository }}/$CHANNEL/latest.json
+          rm -rf "$key"
+
+      - name: Check APK
+        if: steps.plan.outputs.skip == 'false'
+        id: apk
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk="HexPreview-${{ steps.plan.outputs.name }}.apk"
+          cp src/android/app/build/outputs/apk/preview/app-preview.apk "$apk"
+          badging=$("$tools/aapt2" dump badging "$apk" | head -1); echo "$badging"
+          case "$badging" in *"name='ly.anoma.hex$APP_ID_SUFFIX' versionCode='${{ steps.plan.outputs.build }}'"*) ;; *) echo "unexpected APK" >&2; exit 1 ;; esac
+          "$tools/apksigner" verify "$apk"
+          cert=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*SHA-256 digest: //p' | head -1 | tr a-f A-F)
+          test "$cert" = 4BEBDDBD3F6B994826F4F404D5CB53BD335B7F85B208E141451C4ED4B4665002
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          echo "$sha  $apk" > "$apk.sha256"
+          { echo "file=$apk"; echo "sha=$sha"; echo "cert=$cert"; echo "size=$(stat -c %s "$apk")"; } >> "$GITHUB_OUTPUT"
+
+      - name: Publish release and channel
+        if: steps.plan.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          BUILD: ${{ steps.plan.outputs.build }}
+          NAME: ${{ steps.plan.outputs.name }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          MINSDK: ${{ steps.plan.outputs.minsdk }}
+          APK: ${{ steps.apk.outputs.file }}
+          SHA: ${{ steps.apk.outputs.sha }}
+          CERT: ${{ steps.apk.outputs.cert }}
+          SIZE: ${{ steps.apk.outputs.size }}
+        run: |
+          tag="android-fork-$BUILD"
+          url="https://github.com/$REPO/releases/download/$tag/$APK"
+          git -C src push -q origin "$COMMIT:refs/tags/$tag"
+          { sed 's/^/- /' "$RUNNER_TEMP/notes.txt"
+            printf '\nBuilt from upstream anomalyco/hex dev at %s, app id ly.anoma.hex%s.\n\n' "${COMMIT:0:12}" "$APP_ID_SUFFIX"
+            printf 'APK SHA-256: `%s`  \nSigning certificate SHA-256: `%s`\n' "$SHA" "$CERT"
+          } > release.md
+          gh release create "$tag" -R "$REPO" --verify-tag --latest --title "Hex Preview $VERSION (build $BUILD)" \
+            --notes-file release.md "$APK" "$APK.sha256"
+
+          python3 - <<'PY'
+          import json, os, datetime
+          e = os.environ
+          notes = [l.strip() for l in open(os.path.join(e["RUNNER_TEMP"], "notes.txt")) if l.strip()][:20]
+          latest = {"versionCode": int(e["BUILD"]), "versionName": e["NAME"], "version": e["VERSION"], "minSdk": int(e["MINSDK"]),
+                    "published": datetime.date.today().isoformat(), "commit": e["COMMIT"],
+                    "apk": {"url": f"https://github.com/{e['REPO']}/releases/download/android-fork-{e['BUILD']}/{e['APK']}",
+                            "size": int(e["SIZE"]), "sha256": e["SHA"]}, "notes": notes}
+          open("latest.json", "w").write(json.dumps(latest, indent=2, ensure_ascii=False) + "\n")
+          PY
+
+          ch="$RUNNER_TEMP/channel"; git init -q "$ch"; cd "$ch"
+          git remote add origin "https://x-access-token:$GH_TOKEN@github.com/$REPO.git"
+          if git fetch -q --depth 1 origin "$CHANNEL" 2>/dev/null; then git checkout -q -b "$CHANNEL" FETCH_HEAD; else git checkout -q --orphan "$CHANNEL"; fi
+          cp "$GITHUB_WORKSPACE/latest.json" .
+          printf '# Hex Preview (fork build)\n\n**[Download build %s](%s)**\n\nSee [releases](https://github.com/%s/releases).\n' "$BUILD" "$url" "$REPO" > README.md
+          git add latest.json README.md
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -q -m "Hex Preview $NAME (${COMMIT:0:12})"
+          git push -q origin "HEAD:refs/heads/$CHANNEL"
+          echo "published $url"
