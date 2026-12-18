@@ -1,0 +1,35 @@
+{
+  "versionCode": 3198,
+  "versionName": "0.2.3-preview.3198",
+  "version": "0.2.3",
+  "minSdk": 31,
+  "published": "2026-12-18",
+  "commit": "348ae39e87df45aac808ca6317e5a9f9b75da1b8",
+  "apk": {
+    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3198/HexPreview-0.2.3-preview.3198.apk",
+    "size": 76737938,
+    "sha256": "4fc0877ce45b4d951e0141c2b974186637b3babc586f758dc0930c1830e6ae44"
+  },
+  "notes": [
+    "android: Labs › Keyboard › Custom height sets the keys' height in 1% steps (#4080)",
+    "android: add German as an interface language (#4075)",
+    "android: Labs › Hold delay gets a Custom step with a 100–700 ms slider (#4073)",
+    "android: ñ holds / with Symbols on letter keys (#4072)",
+    "android: add Russian as an interface language (#3957)",
+    "fix(android): no apostrophe after Italian un/nessun/buon before masculine words, and close a decade's quote (#3903)",
+    "fix(android): type the Turkish lira sign (₺) from $ and Local currency (#3856) (#3857)",
+    "fix(android): give the Turkish dotless ı key the top row's > symbol (#3853) (#3855)",
+    "feat(android): add Türkçe dictation and the Turkish Q keyboard (#3816)",
+    "feat(android): add Svenska dictation and the Swedish QWERTY keyboard (#3803)",
+    "perf(android): read the app's text field once less per key (#3723)",
+    "feat(android): Labs › Keyboard › Emoji favourites, a pinned row above the picker (#3760)",
+    "android: Labs › Keyboard › Hold space picks what a hold of the space bar does (change language, move the cursor, dictate) (#3759)",
+    "feat(labs): put the Signature on the same line (#3750)",
+    "Android keyboard: a Portuguese verb after a pronoun or \"não\" stays the verb (\"ela pratica\", not \"prática\") (#3776)",
+    "android: point Gboard users from the speech labs to Voice-only mode (#3773)",
+    "android: type a physical keyboard's words through Hex's model (hardware keyboard lab) (#3729)",
+    "android: Labs › Keyboard › Arabic layout (#2421) (#3726)",
+    "android: keep a dictation strip while a hardware keyboard is attached (lab) (#3728)",
+    "feat(android): add Magyar dictation and Hungarian QWERTZ keyboard (#3706)"
+  ]
+}
