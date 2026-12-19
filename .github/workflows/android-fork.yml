@@ -1,6 +1,7 @@
-# Builds Hex Preview for Android from upstream anomalyco/hex dev, signed with this fork's own key and installed as
-# its own app (ly.anoma.hex.fork), then publishes it as a release here and points the android-fork channel at it,
-# so the app's built-in updater finds new builds. Runs daily (only when upstream's android/ changed) or by hand.
+# Builds Hex Preview for Android from upstream anomalyco/hex dev merged with this fork's fork-patches branch, signed
+# with this fork's own key and installed as its own app (ly.anoma.hex.fork), then publishes it as a release here and
+# points the android-fork channel at it, so the app's built-in updater finds new builds. Runs daily (only when
+# upstream's android/ or fork-patches changed) or by hand.
 name: Android fork release
 
 on:
@@ -30,13 +31,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Fetch upstream dev
+      - name: Fetch upstream dev and merge fork-patches
         run: |
           git init -q src && cd src
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git fetch -q "$UPSTREAM" dev
           git checkout -q FETCH_HEAD
           git fetch -q --tags origin
+          git fetch -q origin +refs/heads/fork-patches:refs/remotes/origin/fork-patches
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            merge --no-ff --no-edit origin/fork-patches || {
+              echo "::error::fork-patches conflicts with upstream dev; resolve it on the fork-patches branch." >&2
+              git status --short >&2
+              exit 1
+            }
 
       - name: Decide whether to build
         id: plan
@@ -46,8 +54,10 @@ jobs:
           build=$(git rev-list --count HEAD)
           last=$(git tag -l 'android-fork-*' --sort=-v:refname | head -1)
           base=$([ -n "$last" ] && git rev-list -n1 "$last" || echo "$FIRST_BASE")
-          if [ -n "$last" ] && [ "${{ inputs.force }}" != true ] && git diff --quiet "$base" HEAD -- android; then
-            echo "No android/ changes since $last; nothing to do."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
+          patches=$(git rev-parse origin/fork-patches)
+          lastPatches=$([ -n "$last" ] && git rev-parse -q --verify "$last^2" || true)
+          if [ -n "$last" ] && [ "${{ inputs.force }}" != true ] && git diff --quiet "$base" HEAD -- android && [ "$patches" = "$lastPatches" ]; then
+            echo "No android/ or fork-patches changes since $last; nothing to do."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if git rev-parse -q --verify "refs/tags/android-fork-$build" >/dev/null; then
             echo "android-fork-$build already exists."; echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
@@ -82,6 +92,11 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('src/android/**/*.gradle.kts', 'src/android/gradle/**') }}
           restore-keys: gradle-
+
+      - name: Test
+        if: steps.plan.outputs.skip == 'false'
+        working-directory: src/android
+        run: ./gradlew --no-daemon test
 
       - name: Build
         if: steps.plan.outputs.skip == 'false'
