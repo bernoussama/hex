@@ -155,6 +155,11 @@
     <string name="settings_licences">Open-source licences</string>
     <string name="settings_labs">Labs</string>
     <string name="labs_dictation">Dictation</string>
+    <string name="while_dictating">While dictating</string>
+    <string name="while_dictating_detail">What happens to other audio while Hex listens: Do nothing leaves it playing, Lower audio turns it down, and Pause media pauses it.</string>
+    <string name="while_dictating_do_nothing">Do nothing</string>
+    <string name="while_dictating_lower_audio">Lower audio</string>
+    <string name="while_dictating_pause_media">Pause media</string>
     <!-- Labs › Dictation › Faster English dictation. Never name a speech engine or model in these. %1$d: the download's
          size in MB (ModelStore.english). -->
     <string name="fast_english">Faster English dictation</string>
