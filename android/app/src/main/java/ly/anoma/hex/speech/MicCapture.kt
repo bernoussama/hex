@@ -2,9 +2,7 @@ package ly.anoma.hex.speech
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
-import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -143,6 +141,8 @@ internal class MicCapture(
 ) {
     private class Ticket(val options: SpeechOptions, val field: Int, val end: SpeechEnd?, val audio: Context?) {
         val job = jobs.incrementAndGet()
+        /** Labs › Dictation › While dictating: this capture's focus, set when recording starts. */
+        @Volatile var focus: DictationFocus? = null
         @Volatile var finish = false
         @Volatile var cancelled = false
         /** The keyboard's field went away: its notes aren't shown in the next one. */
@@ -207,8 +207,10 @@ internal class MicCapture(
             try {
                 record(ticket)
             } catch (_: SecurityException) {
+                ticket.focus?.failed()
                 complete(ticket, "Allow the microphone in Hex", failed = true)
             } catch (_: Exception) {
+                ticket.focus?.failed()
                 complete(ticket, "Microphone unavailable. Try again.", failed = true)
             }
         }
@@ -220,6 +222,7 @@ internal class MicCapture(
         val ticket = active ?: return
         if (ticket.tickAt == 0L) ticket.tickAt = System.nanoTime()
         ticket.finish = true
+        ticket.focus?.finished()
         publish(SpeechPhase.Transcribing)
     }
 
@@ -231,6 +234,7 @@ internal class MicCapture(
             // Like the stop sound, only once the start sound has played.
             if (ticket.sounds && ticket.startSounded) DictationSounds.play(SoundCue.Cancel)
             ticket.cancelled = true
+            ticket.focus?.cancelled()
             active = null
             publish(current())
         } else cancel(sound = true)
@@ -240,7 +244,7 @@ internal class MicCapture(
      * in the next field; [insert] gets each text with its old field number, so the keyboard keeps it rather than type it. */
     fun leave() {
         queue.forEach { it.left = true }
-        active?.let { it.left = true; finish() }
+        active?.let { it.left = true; it.focus?.hidden(); finish() }
     }
 
     /** Nothing recording or transcribing goes in: Next keyboard, Home or the Quick Settings sheet closing. A decode in progress stops too, or the next dictation's load and decode would wait for it. */
@@ -250,7 +254,7 @@ internal class MicCapture(
         // A recording counts once its start sound played, like the stop sound; a transcribing one already sounded both.
         val discarded = active?.takeIf { it.startSounded } ?: queue.firstOrNull()
         if (sound && discarded?.sounds == true) DictationSounds.play(SoundCue.Cancel)
-        active?.cancelled = true
+        active?.let { it.cancelled = true; it.focus?.cancelled() }
         active = null
         queue.forEach { it.cancelled = true }
         queue.clear()
@@ -356,9 +360,9 @@ internal class MicCapture(
         }
     }
 
-    // Transient exclusive audio focus pauses/ducks media while listening, VOICE_RECOGNITION selects Android's
-    // speech input path, and API 31 setCommunicationDevice routes connected Bluetooth HFP/BLE headsets.
-    // Capture dies before inference starts. No audio or transcript is written to storage.
+    // Labs › Dictation › While dictating picks the audio focus asked for while listening (none by default);
+    // VOICE_RECOGNITION selects Android's speech input path, and API 31 setCommunicationDevice routes connected
+    // Bluetooth HFP/BLE headsets. Capture dies before inference starts. No audio or transcript is written to storage.
     @SuppressLint("MissingPermission")
     private fun record(ticket: Ticket) {
         if (ticket.cancelled) return
@@ -368,14 +372,8 @@ internal class MicCapture(
         check(minBuffer > 0)
         val pcm = ShortArray(rate * 60)
         val audioManager = context.getSystemService(AudioManager::class.java)
-        val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
-            .setAudioAttributes(AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build())
-            .setOnAudioFocusChangeListener {}
-            .build()
-        var hasFocus = false
+        val focus = DictationFocus.forContext(context, SpeechPreferences(context).whileDictating)
+        ticket.focus = focus
         var routedBt = false
         val record = AudioRecord.Builder()
             .apply { ticket.audio?.let { setContext(it) } }
@@ -395,9 +393,7 @@ internal class MicCapture(
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
             if (!ticket.cancelled && !ticket.finish) {
-                hasFocus = runCatching {
-                    audioManager?.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-                }.getOrDefault(false)
+                focus.start()
                 val btComm = runCatching {
                     audioManager?.availableCommunicationDevices?.firstOrNull {
                         it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
@@ -464,13 +460,14 @@ internal class MicCapture(
                     main.post { if (active === ticket && phase == SpeechPhase.Listening) meter(rms.toFloat()) }
                 }
             }
+            if (silenced) focus.failed() else if (count == pcm.size) focus.stoppedAtMinute()
         } finally {
             try {
                 if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
             } finally {
                 try { record.release() } finally {
                     if (routedBt) runCatching { audioManager?.clearCommunicationDevice() }
-                    if (hasFocus) runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+                    focus.release()
                 }
             }
         }

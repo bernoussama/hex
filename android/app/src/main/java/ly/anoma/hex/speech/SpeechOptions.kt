@@ -281,6 +281,11 @@ internal class SpeechPreferences(private val context: Context) {
     var soundSet: SoundSet
         get() = SoundSet.matching(prefs.getString("soundSet", null))
         set(value) { prefs.edit().putString("soundSet", value.name).apply() }
+    // Labs › Dictation › While dictating: Do nothing unless another choice was made; absent or unknown reads as
+    // Do nothing without writing a default.
+    var whileDictating: WhileDictating
+        get() = WhileDictating.matching(prefs.getString("whileDictating", null))
+        set(value) { prefs.edit().putString("whileDictating", value.key).apply() }
     fun options(nextEnglish: Boolean?): SpeechOptions {
         val translated = translation && translatable && (nextEnglish ?: true)
         // A translated dictation is English the model wrote: nothing learned applies to it, and it hints nothing.
