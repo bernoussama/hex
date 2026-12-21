@@ -1,17 +1,18 @@
 {
-  "versionCode": 3216,
-  "versionName": "0.2.3-preview.3216",
-  "version": "0.2.3",
+  "versionCode": 3235,
+  "versionName": "0.2.4-preview.3235",
+  "version": "0.2.4",
   "minSdk": 31,
-  "published": "2026-12-19",
-  "commit": "819760b809e919e94e03b62d8396c869fb568d60",
+  "published": "2026-12-21",
+  "commit": "7f2dc3e75fea2e5445b7f70083714a7979586d38",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3216/HexPreview-0.2.3-preview.3216.apk",
-    "size": 76741706,
-    "sha256": "2b5901edc0c812f573a7f7acc1ef49e8dcd37249a5b2c85b3535e112a4718a11"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3235/HexPreview-0.2.4-preview.3235.apk",
+    "size": 76766242,
+    "sha256": "5fe0304f0d987cb0540858ca3b8bd23dcc04ddc8d316225f833fe2df44d5ba17"
   },
   "notes": [
-    "feat(android): Labs › Dictation › While dictating",
-    "feat(android): add 中文 (Chinese) dictation (#4212)"
+    "android: pick the hardware keyboard's dictation shortcut, with optional hold to talk (Labs › Keyboard › Hardware keyboard) (#4265)",
+    "android: Labs › Keyboard › Korean layout (두벌식 with Hangul composition) (#4252) (#4254)",
+    "Bump Hex Android to 0.2.4 (build 7) (#4246)"
   ]
 }
