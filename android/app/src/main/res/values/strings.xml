@@ -168,6 +168,13 @@
     <string name="fast_english_no_space">Not enough storage</string>
     <!-- Dictation › Speech model, while Faster English dictation is on and downloaded. -->
     <string name="fast_english_in_use">English uses faster dictation (Labs).</string>
+    <!-- Labs › Cohere Nano dictation: Cohere Transcribe 2 Nano, 14 languages including العربية. -->
+    <string name="cohere_nano">Cohere Nano dictation</string>
+    <string name="cohere_nano_detail">Writes English, العربية and eight more dictation languages after a one-time %1$d MB download. Other languages keep today’s model.</string>
+    <string name="cohere_nano_download">Download %1$d MB</string>
+    <string name="cohere_nano_waiting_wifi">%1$d MB. Starts by itself on Wi-Fi.</string>
+    <string name="cohere_nano_loading">Downloading %1$d MB · %2$d%%</string>
+    <string name="cohere_nano_ready">Ready · %1$d MB</string>
     <!-- On mobile data or a metered Wi-Fi, as model_waiting_wifi: the download waits for Wi-Fi unless the person taps
          model_use_mobile_data, whether a tap or Labs › Pick the English model for this phone asked for it. -->
     <string name="fast_english_waiting_wifi">%1$d MB. Starts by itself on Wi-Fi.</string>

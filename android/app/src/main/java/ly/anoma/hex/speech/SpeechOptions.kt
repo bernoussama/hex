@@ -151,6 +151,9 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Labs › Automatic listens for the language's candidates, [spoken] first: empty unless
                                     * Automatic is chosen with the lab on. One candidate decodes as the lab off does. */
                                    val candidates: List<DictationLanguage> = emptyList(),
+                                   /** Labs › Cohere Nano dictation: dictations in the languages it supports run on
+                                    * Cohere Transcribe 2 Nano, once its model is downloaded. */
+                                   val cohereNano: Boolean = false,
                                    /** Labs › Dictation › Words in the field: terms read from the field as this dictation
                                     * started ([FieldWords]), hints for it alone and never forced spellings. */
                                    val fieldHints: List<String> = emptyList()) {
@@ -271,6 +274,11 @@ internal class SpeechPreferences(private val context: Context) {
     var fastEnglishOffByHand: Boolean
         get() = prefs.getBoolean("fastEnglishOffByHand", false)
         set(value) { prefs.edit().putBoolean("fastEnglishOffByHand", value).apply() }
+    // Labs › Cohere Nano dictation, off by default: dictations in the 14 languages Cohere Transcribe 2 Nano
+    // supports (including العربية) use the downloaded Cohere model instead of Whisper.
+    var cohereNano: Boolean
+        get() = prefs.getBoolean("cohereNano", false)
+        set(value) { prefs.edit().putBoolean("cohereNano", value).apply() }
     // Labs › Pick the English model for this phone, off by default (ModelChoice).
     var pickModel: Boolean
         get() = prefs.getBoolean("pickModel", false)
@@ -312,6 +320,6 @@ internal class SpeechPreferences(private val context: Context) {
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
             vocabulary, fastEnglish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
-            if (customVocabulary) wordReplacements else emptyList(), candidates)
+            if (customVocabulary) wordReplacements else emptyList(), candidates, cohereNano)
     }
 }

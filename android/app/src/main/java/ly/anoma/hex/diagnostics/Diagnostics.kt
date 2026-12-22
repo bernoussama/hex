@@ -568,6 +568,11 @@ internal fun ranOn(ran: RanOn) = when (ran) {
     RanOn.LowMemory -> "standard dictation, as the phone was low on memory for faster English dictation"
     RanOn.LoadFailed -> "standard dictation, as faster English dictation's model didn't load"
     RanOn.FasterFailed -> "standard dictation, after faster English dictation failed (its try is in the decode's time)"
+    RanOn.Cohere -> "Cohere Transcribe 2 Nano dictation"
+    RanOn.CohereNoFile -> "standard dictation, as Cohere Transcribe 2 Nano's download is missing or failed its check"
+    RanOn.CohereLowMemory -> "standard dictation, as the phone was low on memory for Cohere Transcribe 2 Nano"
+    RanOn.CohereLoadFailed -> "standard dictation, as Cohere Transcribe 2 Nano's model didn't load"
+    RanOn.CohereFailed -> "standard dictation, after Cohere Transcribe 2 Nano failed (its try is in the decode's time)"
 }
 
 /** The last real dictation's durations (MicCapture's [DictationTimes]), or that there was none since Hex started. */
