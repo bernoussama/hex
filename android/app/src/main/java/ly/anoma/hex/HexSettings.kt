@@ -200,6 +200,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val storedFixes = remember(revision) { fixStore.hasRecords() }
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
+    val cohereNano = remember(revision) { speech.cohereNano }
+    val cohereModel = ModelStore.cohere.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -548,6 +550,32 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     }
                                 }
                                 Rule()
+                                // Labs › Cohere Nano dictation: Cohere Transcribe 2 Nano takes English, العربية and eight more
+                                // of Hex's dictation languages; one download, Wi-Fi first like Faster English dictation.
+                                val cohereSize = ModelStore.cohere.megabytes
+                                Toggle(stringResource(R.string.cohere_nano), stringResource(R.string.cohere_nano_detail, cohereSize),
+                                    cohereNano, noteLines = Int.MAX_VALUE) {
+                                    speech.cohereNano = it
+                                    // Off stops a download under way and drops its partial file; a finished one stays
+                                    // until Delete download.
+                                    if (!it && cohereModel != ModelStore.State.Ready) ModelStore.cohere.delete(context)
+                                }
+                                if (cohereNano) {
+                                    Rule()
+                                    when (cohereModel) {
+                                        ModelStore.State.Available -> Entry(stringResource(R.string.cohere_nano_download, cohereSize), value = "",
+                                            action = { ModelStore.cohere.download(context) })
+                                        ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.cohere_nano_waiting_wifi, cohereSize),
+                                            value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.cohere.useMobileData(context) }, titleLines = 2)
+                                        is ModelStore.State.Loading -> Entry(stringResource(R.string.cohere_nano_loading, cohereSize, cohereModel.percent))
+                                        is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(cohereModel.problem)),
+                                            value = stringResource(R.string.model_try_again), action = { ModelStore.cohere.download(context) })
+                                        ModelStore.State.Ready -> Entry(stringResource(R.string.cohere_nano_ready, cohereSize),
+                                            value = stringResource(R.string.fast_english_delete),
+                                            action = { ModelStore.cohere.delete(context); speech.cohereNano = false })
+                                    }
+                                }
+                                Rule()
                                 // Labs › Pick the English model for this phone: off, nothing is measured or kept, and turning it
                                 // off deletes its numbers. A setting or download it already made stays, as an ordinary one.
                                 // On is a new request: an earlier by-hand off of faster English dictation no longer holds it.
@@ -728,6 +756,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // layout, and a layout chosen before is kept until the lab is on again.
                                 Toggle(stringResource(R.string.korean_layout), stringResource(R.string.korean_layout_detail),
                                     koreanLayout, noteLines = Int.MAX_VALUE) { typing.koreanLayout = it }
+                                Rule()
                                 Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
