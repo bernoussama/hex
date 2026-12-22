@@ -69,9 +69,9 @@ private enum class Page(val title: Int) {
     Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics),
     Replacements(R.string.words_replacements), WordsFile(R.string.words_file), KeyColors(R.string.key_color),
     HoldDelays(R.string.hold_delay), Holds(R.string.hold_space), Sounds(R.string.dictation_sound),
-    HardwareShortcuts(R.string.hardware_shortcut);
+    WhileDictating(R.string.while_dictating), HardwareShortcuts(R.string.hardware_shortcut);
     val parent get() = when (this) {
-        Diagnostics, KeyColors, HoldDelays, Holds, Sounds, HardwareShortcuts -> Labs
+        Diagnostics, KeyColors, HoldDelays, Holds, Sounds, WhileDictating, HardwareShortcuts -> Labs
         Language, Styles, Replacements, WordsFile -> Dictation
         Layout, Height -> Keyboard
         Policy, Licences -> Privacy
@@ -120,6 +120,13 @@ private val HoldSpace.detail get() = when (this) {
     HoldSpace.Languages -> R.string.hold_space_languages_detail
     HoldSpace.Cursor -> R.string.hold_space_cursor_detail_choice
     HoldSpace.Dictation -> R.string.hold_space_dictation_detail
+}
+
+/** A Labs › Dictation › While dictating choice's name. */
+internal val WhileDictating.label get() = when (this) {
+    WhileDictating.DoNothing -> R.string.while_dictating_do_nothing
+    WhileDictating.LowerAudio -> R.string.while_dictating_lower_audio
+    WhileDictating.PauseMedia -> R.string.while_dictating_pause_media
 }
 
 /** Faster English dictation's download problem, on its Labs row and the Dictation page's line. */
@@ -248,6 +255,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var speechRecognizer by remember { mutableStateOf(SpeechRecognizerLab.enabled(context)) }
     val dictationSounds = remember(revision) { speech.dictationSounds }
     val soundSet = remember(revision) { speech.soundSet }
+    val whileDictating = remember(revision) { speech.whileDictating }
     val keyColors = remember(revision) { typing.keyColors }
     val keyColor = remember(revision) { typing.keyColor }
     val holdDelay = remember(revision) { typing.holdDelay }
@@ -512,6 +520,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Label(stringResource(R.string.labs_dictation), muted = true, size = 14,
                                 mod = Modifier.padding(start = 16.dp))
                             Card {
+                                // Labs › Dictation › While dictating: Do nothing unless another choice is picked.
+                                Entry(stringResource(R.string.while_dictating), stringResource(R.string.while_dictating_detail),
+                                    value = stringResource(whileDictating.label), action = { open(Page.WhileDictating) },
+                                    noteLines = Int.MAX_VALUE)
+                                Rule()
                                 val size = ModelStore.english.megabytes
                                                 // Its line says what the download is and what stays as it was, and is never cut off, however
                                 // large the font.
@@ -874,6 +887,15 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                     }
                     Page.Sounds -> SoundSetPage(soundSet) { speech.soundSet = it }
+                    Page.WhileDictating -> Card {
+                        WhileDictating.entries.forEachIndexed { i, it ->
+                            if (i != 0) Rule()
+                            Entry(stringResource(it.label), value = if (it == whileDictating) "✓" else "", action = {
+                                speech.whileDictating = it
+                                open(Page.Labs)
+                            })
+                        }
+                    }
                     Page.HardwareShortcuts -> HardwareShortcutPage(typing, revision) { open(Page.Labs) }
                     Page.Styles -> Card {
                         Style.entries.forEachIndexed { i, it ->

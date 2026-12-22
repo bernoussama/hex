@@ -142,6 +142,11 @@
     <string name="settings_licences">Açık kaynak lisansları</string>
     <string name="settings_labs">Labs</string>
     <string name="labs_dictation">Dikte</string>
+    <string name="while_dictating">Dikte sırasında</string>
+    <string name="while_dictating_detail">Hex dinlerken diğer seslere ne olacağını belirler: Hiçbir şey yapma sesi çalmaya devam ettirir, Sesi kıs sesi azaltır, Medyayı duraklat ise oynatmayı duraklatır.</string>
+    <string name="while_dictating_do_nothing">Hiçbir şey yapma</string>
+    <string name="while_dictating_lower_audio">Sesi kıs</string>
+    <string name="while_dictating_pause_media">Medyayı duraklat</string>
     <string name="fast_english">Daha hızlı İngilizce dikte</string>
     <string name="fast_english_detail">Tek seferlik %1$d MB indirmeden sonra birkaç kat daha hızlı. Diğer diller değişmez.</string>
     <string name="fast_english_download">%1$d MB indir</string>
