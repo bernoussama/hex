@@ -148,7 +148,7 @@ jobs:
               with open(path, encoding="utf-8") as f:
                   text = f.read()
               with open(path, "w", encoding="utf-8") as f:
-                  f.write(text.replace("Hex Preview", name))
+                  f.write(text.replace("Hex Preview", name).replace("Hex-Preview", name))
           PY
           HEX_ANDROID_PREVIEW_KEYSTORE_PROPERTIES="$key/keystore.properties" ./gradlew --no-daemon :app:assemblePreview \
             -PhexPreviewBuild="$BUILD" \
