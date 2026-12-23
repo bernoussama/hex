@@ -68,4 +68,14 @@ class InstallRulesTest {
         assertEquals(InstallState.Failed(InstallProblem.Blocked), InstallRules.startFailed(InstallState.Idle, InstallProblem.Blocked))
         assertEquals(InstallState.Failed(InstallProblem.InstallFailed), InstallRules.installerFailed(opening, InstallProblem.InstallFailed))
     }
+
+    @Test fun leavingTheInstallerConfirmationReturnsToDownloadUpdate() {
+        assertEquals(InstallState.Idle, InstallRules.resumed(InstallState.OpeningInstaller, confirmationLaunched = true))
+        assertEquals(InstallState.OpeningInstaller, InstallRules.resumed(InstallState.OpeningInstaller, confirmationLaunched = false))
+        assertEquals(InstallState.Idle, InstallRules.resumed(InstallState.Idle, confirmationLaunched = true))
+        val downloading = InstallState.Downloading(10, 100)
+        assertEquals(downloading, InstallRules.resumed(downloading, confirmationLaunched = true))
+        val failed = InstallState.Failed(InstallProblem.Connection)
+        assertEquals(failed, InstallRules.resumed(failed, confirmationLaunched = true))
+    }
 }

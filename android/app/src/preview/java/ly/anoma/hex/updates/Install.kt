@@ -55,6 +55,11 @@ internal object InstallRules {
     fun installerFailed(state: InstallState, problem: InstallProblem): InstallState =
         if (state is InstallState.OpeningInstaller) InstallState.Failed(problem) else state
 
+    /** A Hex activity resumed after Android's installer confirmation was launched. If the state never advanced, return
+     * to the Update button so another attempt is possible. */
+    fun resumed(state: InstallState, confirmationLaunched: Boolean): InstallState =
+        if (confirmationLaunched && state is InstallState.OpeningInstaller) InstallState.Idle else state
+
     fun session(state: InstallState, outcome: InstallOutcome): InstallState = when {
         state !is InstallState.OpeningInstaller -> state
         outcome == InstallOutcome.Success || outcome == InstallOutcome.Declined -> InstallState.Idle

@@ -84,6 +84,7 @@ internal object Updates {
     private class InstallJob {
         @Volatile var cancelled = false
         @Volatile var sessionId = -1
+        var confirmationLaunched = false
     }
 
     private fun prefs(c: Context) = c.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -110,6 +111,7 @@ internal object Updates {
         app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
                 resumed = WeakReference(activity)
+                resumeInstall()
                 launchPendingConfirmation()
             }
             override fun onActivityPaused(activity: Activity) {
@@ -192,6 +194,12 @@ internal object Updates {
         val r = (flow.value as? State.Available)?.release ?: return
         val c = context.applicationContext
         if (permissionPending || InstallRules.start(installFlow.value, r.size) == null) return
+        // A new attempt starts: abandon any session left from the previous attempt.
+        job?.let { old ->
+            old.cancelled = true
+            abandon(c, old)
+        }
+        job = null
         if (!c.packageManager.canRequestPackageInstalls()) {
             permissionPending = true
             prefs(c).edit().putBoolean("pendingInstall", true).apply()
@@ -303,6 +311,8 @@ internal object Updates {
     fun installStatus(context: Context, status: Int, sessionId: Int, confirmation: Intent?) {
         val c = context.applicationContext
         main.post {
+            val j = job ?: return@post
+            if (sessionId >= 0 && j.sessionId != sessionId) return@post
             val outcome = when (status) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> InstallOutcome.Pending
                 PackageInstaller.STATUS_SUCCESS -> InstallOutcome.Success
@@ -310,11 +320,10 @@ internal object Updates {
                 PackageInstaller.STATUS_FAILURE_BLOCKED -> InstallOutcome.Blocked
                 else -> InstallOutcome.Failed
             }
-            val j = job
-            if (sessionId >= 0 && j != null && j.sessionId != sessionId) return@post
             if (outcome == InstallOutcome.Pending) {
+                if (installFlow.value !is InstallState.OpeningInstaller || j.confirmationLaunched) return@post
                 if (confirmation == null) {
-                    j?.let { abandon(c, it) }
+                    abandon(c, j)
                     if (job === j) job = null
                     installFlow.value = InstallRules.installerFailed(installFlow.value, InstallProblem.InstallFailed)
                     clearCache(c)
@@ -326,10 +335,22 @@ internal object Updates {
                 return@post
             }
             val next = InstallRules.session(installFlow.value, outcome)
-            if (outcome != InstallOutcome.Success) j?.let { abandon(c, it) }
-            job = null
+            if (outcome != InstallOutcome.Success) abandon(c, j)
+            if (job === j) job = null
             installFlow.value = next
             if (outcome == InstallOutcome.Success || outcome == InstallOutcome.Declined || next is InstallState.Failed) clearCache(c)
+        }
+    }
+
+    /** On a Hex activity's resume, if Android's installer confirmation was launched and the state is still
+     * OpeningInstaller (the person left the dialog without an answer), show the Update button again. The session is
+     * left alone; the next attempt abandons it. */
+    private fun resumeInstall() {
+        val j = job ?: return
+        val next = InstallRules.resumed(installFlow.value, j.confirmationLaunched)
+        if (next !== installFlow.value) {
+            j.confirmationLaunched = false
+            installFlow.value = next
         }
     }
 
@@ -342,6 +363,7 @@ internal object Updates {
         pendingConfirmation = null
         try {
             activity.startActivity(confirmation)
+            job?.confirmationLaunched = true
         } catch (e: ActivityNotFoundException) {
             failConfirmation(InstallProblem.InstallFailed)
         } catch (e: SecurityException) {
