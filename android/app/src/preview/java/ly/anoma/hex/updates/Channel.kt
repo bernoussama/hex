@@ -4,10 +4,13 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.CancellationException
 import javax.net.ssl.HttpsURLConnection
 import ly.anoma.hex.R
 
@@ -32,11 +35,11 @@ internal data class Release(val code: Long, val name: String, val version: Strin
     }
 }
 
-/** What Hex Preview fetches: latest.json from its channel, only from GitHub over HTTPS (the browser downloads the
- * APK it names).
+/** What Hex Preview fetches: latest.json from its channel and the APK it names, only from GitHub over HTTPS.
  * The requests carry nothing about the person: no identifiers, no settings, a fixed user agent. */
 internal object Channel {
     class Failure(val problem: Updates.Problem) : Exception()
+    class DownloadFailure(val problem: InstallProblem) : Exception()
 
     fun latest(context: Context): Release {
         val channel = context.getString(R.string.update_channel)
@@ -45,6 +48,46 @@ internal object Channel {
         val text = try { open(URL(channel)).use { http -> http.inputStream.use { it.readLimited(64 * 1024) } } }
             catch (e: IOException) { throw Failure(Updates.Problem.Connection) }
         return Release.parse(text, channel) ?: throw Failure(Updates.Problem.Server)
+    }
+
+    /** Streams [release]'s APK into [destination], enforcing its exact size and checking its SHA-256 against
+     * latest.json before returning. The file is deleted on a mismatch, failure or cancel. */
+    fun download(release: Release, destination: File, onProgress: (Long) -> Unit, cancelled: () -> Boolean) {
+        try {
+            val http = try { open(URL(release.url)) }
+                catch (e: Failure) {
+                    throw DownloadFailure(if (e.problem == Updates.Problem.Connection) InstallProblem.Connection else InstallProblem.BadDownload)
+                } catch (e: IOException) { throw DownloadFailure(InstallProblem.Connection) }
+            http.use { connection ->
+                val declared = connection.contentLengthLong
+                if (declared != -1L && declared != release.size) throw DownloadFailure(InstallProblem.BadDownload)
+                val input = try { connection.inputStream } catch (e: IOException) { throw DownloadFailure(InstallProblem.Connection) }
+                input.use {
+                    destination.parentFile?.mkdirs()
+                    val output = try { FileOutputStream(destination) } catch (e: IOException) { throw DownloadFailure(InstallProblem.BadDownload) }
+                    output.use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            if (cancelled()) throw CancellationException()
+                            val n = try { input.read(buffer) } catch (e: IOException) { throw DownloadFailure(InstallProblem.Connection) }
+                            if (n < 0) break
+                            total += n
+                            if (total > release.size) throw DownloadFailure(InstallProblem.BadDownload)
+                            try { out.write(buffer, 0, n) } catch (e: IOException) { throw DownloadFailure(InstallProblem.BadDownload) }
+                            onProgress(total)
+                        }
+                        try { out.flush() } catch (e: IOException) { throw DownloadFailure(InstallProblem.BadDownload) }
+                    }
+                }
+                if (cancelled()) throw CancellationException()
+                val problem = InstallRules.verify(destination.length(), sha256(destination), release.size, release.sha256)
+                if (problem != null) throw DownloadFailure(problem)
+            }
+        } catch (e: Throwable) {
+            destination.delete()
+            throw e
+        }
     }
 
     private fun open(start: URL): HttpsURLConnection {
@@ -84,9 +127,9 @@ internal object Channel {
 
 private val hosts = setOf("github.com", "raw.githubusercontent.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
 private fun allowed(url: URL) = url.protocol == "https" && url.userInfo == null && url.port in listOf(-1, 443) && url.host.lowercase() in hosts
-/** Update opens apk.url in the browser and nothing checks the download, so it must be one of the channel's own release
- * files, https://github.com/<owner>/<repo>/releases/download/<tag>/<name>.apk, <owner>/<repo> as in the channel's
- * https://raw.githubusercontent.com/<owner>/<repo>/<branch>/latest.json. */
+/** Update downloads apk.url in the app and verifies it before installing, so it must be one of the channel's own
+ * release files, https://github.com/<owner>/<repo>/releases/download/<tag>/<name>.apk, <owner>/<repo> as in the
+ * channel's https://raw.githubusercontent.com/<owner>/<repo>/<branch>/latest.json. */
 private fun releaseFile(address: String, channel: String) = runCatching {
     val url = URL(address); val from = URL(channel)
     val repo = Regex("/([^/]+/[^/]+)/").find(from.path)!!.groupValues[1]
