@@ -146,6 +146,11 @@
     <string name="settings_licences">Лицензии открытого ПО</string>
     <string name="settings_labs">Лаборатория</string>
     <string name="labs_dictation">Диктовка</string>
+    <string name="while_dictating">Во время диктовки</string>
+    <string name="while_dictating_detail">Что происходит с другим звуком, пока Hex слушает: «Ничего не делать» оставляет его играть, «Сделать тише» убавляет громкость, а «Поставить медиа на паузу» останавливает воспроизведение.</string>
+    <string name="while_dictating_do_nothing">Ничего не делать</string>
+    <string name="while_dictating_lower_audio">Сделать тише</string>
+    <string name="while_dictating_pause_media">Поставить медиа на паузу</string>
     <string name="fast_english">Быстрая диктовка на английском</string>
     <string name="fast_english_detail">В несколько раз быстрее после разовой загрузки %1$d МБ. Другие языки не меняются.</string>
     <string name="fast_english_download">Загрузить %1$d МБ</string>
