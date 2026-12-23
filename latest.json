@@ -1,35 +1,16 @@
 {
-  "versionCode": 3291,
-  "versionName": "0.2.4-preview.3291",
+  "versionCode": 3292,
+  "versionName": "0.2.4-preview.3292",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-23",
-  "commit": "71afe01b9371b041b5654c33e7701638d47dab26",
+  "commit": "cd5b878a8e9a6f5a28ecbd3d579787da7fa2903e",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3291/Hexa-0.2.4-preview.3291.apk",
-    "size": 76793102,
-    "sha256": "96820311792fffa2ea5aaae3a3d1f48df8ef10e2f606b14bb88e7ea520ec811f"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3292/Hexa-0.2.4-preview.3292.apk",
+    "size": 76793086,
+    "sha256": "786e3da3f9930c0db6427ef0a0b05b683268e11e4b6b3bb9409a9b5ee49732dc"
   },
   "notes": [
-    "fix(android): recover the Update button after leaving the installer dialog",
-    "feat(android): download and install Hex Preview updates in the app",
-    "android keyboard: regenerate emoji suggestions so sob gives 😭, add smirk/smirking → 😏 (#4382) (#4383)",
-    "android: Labs › Keyboard › Silent keys mutes the key click (off) (#4357) (#4358)",
-    "android: Labs › Keyboard › Clipboard keys puts Copy, Paste and Clipboard beside the Hex key (#4353) (#4354)",
-    "feat(android): add Indonesia (Indonesian) dictation (#4309)",
-    "android: pick the hardware keyboard's dictation shortcut, with optional hold to talk (Labs › Keyboard › Hardware keyboard) (#4265)",
-    "android: Labs › Keyboard › Korean layout (두벌식 with Hangul composition) (#4252) (#4254)",
-    "Bump Hex Android to 0.2.4 (build 7) (#4246)",
-    "feat(android): Labs › Dictation › While dictating",
-    "feat(android): add 中文 (Chinese) dictation (#4212)",
-    "android: Labs › Keyboard › Custom height sets the keys' height in 1% steps (#4080)",
-    "android: add German as an interface language (#4075)",
-    "android: Labs › Hold delay gets a Custom step with a 100–700 ms slider (#4073)",
-    "android: ñ holds / with Symbols on letter keys (#4072)",
-    "android: add Russian as an interface language (#3957)",
-    "fix(android): no apostrophe after Italian un/nessun/buon before masculine words, and close a decade's quote (#3903)",
-    "fix(android): type the Turkish lira sign (₺) from $ and Local currency (#3856) (#3857)",
-    "fix(android): give the Turkish dotless ı key the top row's > symbol (#3853) (#3855)",
-    "feat(android): add Türkçe dictation and the Turkish Q keyboard (#3816)"
+    "Rebuilt from upstream 97884c29eb1e"
   ]
 }
