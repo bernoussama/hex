@@ -1,16 +1,18 @@
 {
-  "versionCode": 3261,
-  "versionName": "0.2.4-preview.3261",
+  "versionCode": 3286,
+  "versionName": "0.2.4-preview.3286",
   "version": "0.2.4",
   "minSdk": 31,
-  "published": "2026-12-22",
-  "commit": "46e6f7f677c4abae6571c5f157d3da3ccc9e167a",
+  "published": "2026-12-23",
+  "commit": "233e6764fd8c3177126d45a11a3a76d04c3ef46c",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3261/HexPreview-0.2.4-preview.3261.apk",
-    "size": 76766334,
-    "sha256": "52fa21ee95bdb26260aef0c99181a0b45c60407cac2f4e893a793891084f0da3"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3286/HexPreview-0.2.4-preview.3286.apk",
+    "size": 76771190,
+    "sha256": "5b05da7ba9367a56a913df0c6f03ac0a6deafe4cb2d2e4925e1eaa3b6d6b530b"
   },
   "notes": [
-    "feat(android): add Indonesia (Indonesian) dictation (#4309)"
+    "android keyboard: regenerate emoji suggestions so sob gives 😭, add smirk/smirking → 😏 (#4382) (#4383)",
+    "android: Labs › Keyboard › Silent keys mutes the key click (off) (#4357) (#4358)",
+    "android: Labs › Keyboard › Clipboard keys puts Copy, Paste and Clipboard beside the Hex key (#4353) (#4354)"
   ]
 }
