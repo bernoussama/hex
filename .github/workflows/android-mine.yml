@@ -1,5 +1,5 @@
 # Builds "Hex Oussama" for Android from upstream anomalyco/hex dev merged with selected fork branches, signed
-# with the fork's key and installed as its own app (ly.anoma.hex.oussama). Manual only: every run tests, builds
+# with the fork's key and installed as its own app (com.bernoussama.hex). Manual only: every run tests, builds
 # and uploads a short-lived APK artifact; publishing a release, tag and the android-fork-mine update channel
 # happens only when publish is true and the build is newer than the channel.
 name: Android mine build
@@ -21,7 +21,7 @@ concurrency: android-mine-release
 env:
   UPSTREAM: https://github.com/anomalyco/hex.git
   CHANNEL: android-fork-mine
-  APP_ID_SUFFIX: .oussama
+  APP_ID: com.bernoussama.hex
   APP_NAME: Hex Oussama
   UPDATE_URL: https://raw.githubusercontent.com/bernoussama/hex/android-fork-mine/latest.json
   # Upstream's last official Hex Preview (build 2675); release notes start here until this channel has its own tag.
@@ -119,9 +119,28 @@ jobs:
           key="$RUNNER_TEMP/key"; mkdir -p "$key"
           echo "$KEYSTORE_B64" | base64 -d > "$key/fork.jks"
           printf 'storeFile=fork.jks\nkeyAlias=hexfork\nstorePassword=%s\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > "$key/keystore.properties"
-          # Own app id and name, so it installs beside Sync's Hex Preview and upstream's.
-          grep -q 'applicationIdSuffix = ".preview"' app/build.gradle.kts
-          sed -i "s/applicationIdSuffix = \".preview\"/applicationIdSuffix = \"$APP_ID_SUFFIX\"/" app/build.gradle.kts
+          # Own app id and name, so it installs beside Sync's Hex Preview and upstream's. Keep ly.anoma.hex as the
+          # Gradle namespace (classes stay ly.anoma.hex.*); the preview build's final app id is exactly APP_ID.
+          APP_ID="$APP_ID" python3 - <<'PY'
+          import os, sys
+          path = "app/build.gradle.kts"
+          app_id = os.environ["APP_ID"]
+          lines = open(path, encoding="utf-8").read().splitlines()
+          id_line = 'applicationId = "ly.anoma.hex"'
+          suffix_line = 'applicationIdSuffix = ".preview"'
+          id_hits = [i for i, l in enumerate(lines) if l.strip() == id_line]
+          suffix_hits = [i for i, l in enumerate(lines) if l.strip() == suffix_line]
+          if len(id_hits) != 1:
+              sys.exit(f"Expected exactly one defaultConfig {id_line!r} in {path}, found {len(id_hits)}")
+          if len(suffix_hits) != 1:
+              sys.exit(f"Expected exactly one preview {suffix_line!r} in {path}, found {len(suffix_hits)}")
+          i = id_hits[0]
+          indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+          lines[i] = f'{indent}applicationId = "{app_id}"'
+          del lines[suffix_hits[0]]
+          open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+          print(f"Set applicationId = {app_id}; dropped preview applicationIdSuffix; namespace stays ly.anoma.hex")
+          PY
           APP_NAME="$APP_NAME" python3 - <<'PY'
           import glob, os
           name = os.environ["APP_NAME"]
@@ -147,13 +166,16 @@ jobs:
           cp src/android/app/build/outputs/apk/preview/app-preview.apk "$apk"
           badging=$("$tools/aapt2" dump badging "$apk")
           package=$(printf '%s\n' "$badging" | head -1); echo "$package"
-          case "$package" in *"name='ly.anoma.hex$APP_ID_SUFFIX' versionCode='$BUILD'"*) ;; *) echo "unexpected package or version code" >&2; exit 1 ;; esac
+          case "$package" in *"name='$APP_ID' versionCode='$BUILD'"*) ;; *) echo "unexpected package or version code" >&2; exit 1 ;; esac
           label=$(printf '%s\n' "$badging" | sed -n "s/^application-label:'\(.*\)'$/\1/p" | head -1); echo "label: $label"
           test "$label" = "$APP_NAME"
           "$tools/apksigner" verify "$apk"
           cert=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*SHA-256 digest: //p' | head -1 | tr a-f A-F)
           echo "certificate SHA-256: $cert"
           test "$cert" = 4BEBDDBD3F6B994826F4F404D5CB53BD335B7F85B208E141451C4ED4B4665002
+          echo "=== merged AndroidManifest.xml ==="
+          "$tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml
+          echo "=== end merged AndroidManifest.xml ==="
           sha=$(sha256sum "$apk" | cut -d' ' -f1)
           echo "$sha  $apk" > "$apk.sha256"
           { echo "file=$apk"; echo "sha=$sha"; echo "cert=$cert"; echo "size=$(stat -c %s "$apk")"; } >> "$GITHUB_OUTPUT"
@@ -213,7 +235,7 @@ jobs:
           url="https://github.com/$REPO/releases/download/$tag/$APK"
           git -C src push -q origin "$COMMIT:refs/tags/$tag"
           { sed 's/^/- /' "$RUNNER_TEMP/notes.txt"
-            printf '\nBuilt from upstream anomalyco/hex dev at %s, app id ly.anoma.hex%s.\n\n' "${COMMIT:0:12}" "$APP_ID_SUFFIX"
+            printf '\nBuilt from upstream anomalyco/hex dev at %s, app id %s.\n\n' "${COMMIT:0:12}" "$APP_ID"
             printf 'APK SHA-256: `%s`  \nSigning certificate SHA-256: `%s`\n' "$SHA" "$CERT"
           } > release.md
           gh release create "$tag" -R "$REPO" --verify-tag --latest=false --title "$APP_NAME $VERSION (build $BUILD)" \
