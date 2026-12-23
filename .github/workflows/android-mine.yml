@@ -38,11 +38,13 @@ jobs:
       BRANCHES: ${{ inputs.branches }}
     steps:
       - name: Fetch upstream dev and merge branches
+        id: merge
         run: |
           git init -q src && cd src
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git fetch -q "$UPSTREAM" dev
           git checkout -q FETCH_HEAD
+          echo "upstream=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           git fetch -q --tags origin
           read -ra branches <<< "$BRANCHES"
           if [ "${#branches[@]}" -eq 0 ]; then
@@ -71,17 +73,26 @@ jobs:
       - name: Compute build info
         id: plan
         working-directory: src
+        env:
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream }}
         run: |
           commit=$(git rev-parse HEAD)
-          build=$(git rev-list --count HEAD)
+          upstream=$UPSTREAM_SHA
           last=$(git tag -l 'android-mine-*' --sort=-v:refname | head -1)
+          count=$(git rev-list --count HEAD)
+          build=$count
+          if [ -n "$last" ]; then
+            num=${last#android-mine-}
+            next=$((num + 1))
+            if [ "$next" -gt "$build" ]; then build=$next; fi
+          fi
           base=$([ -n "$last" ] && git rev-list -n1 "$last" || echo "$FIRST_BASE")
           version=$(sed -n 's/^ *versionName = "\(.*\)"$/\1/p' android/app/build.gradle.kts | head -1)
           minsdk=$(sed -n 's/^ *minSdk = \([0-9]*\)$/\1/p' android/app/build.gradle.kts | head -1)
           git log --no-merges --format='%s' "$base..HEAD" -- android | head -60 > "$RUNNER_TEMP/notes.txt"
-          [ -s "$RUNNER_TEMP/notes.txt" ] || echo "Rebuilt from upstream ${commit:0:12}" > "$RUNNER_TEMP/notes.txt"
+          [ -s "$RUNNER_TEMP/notes.txt" ] || echo "Rebuilt from upstream ${upstream:0:12}" > "$RUNNER_TEMP/notes.txt"
           {
-            echo "commit=$commit"; echo "build=$build"; echo "version=$version"; echo "minsdk=$minsdk"
+            echo "commit=$commit"; echo "upstream=$upstream"; echo "build=$build"; echo "version=$version"; echo "minsdk=$minsdk"
             echo "name=$version-preview.$build"
             echo "publish=$([ "$PUBLISH" = true ] && echo true || echo false)"
           } >> "$GITHUB_OUTPUT"
@@ -195,6 +206,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           COMMIT: ${{ steps.plan.outputs.commit }}
+          UPSTREAM_SHA: ${{ steps.plan.outputs.upstream }}
           BUILD: ${{ steps.plan.outputs.build }}
           NAME: ${{ steps.plan.outputs.name }}
           VERSION: ${{ steps.plan.outputs.version }}
@@ -235,7 +247,7 @@ jobs:
           url="https://github.com/$REPO/releases/download/$tag/$APK"
           git -C src push -q origin "$COMMIT:refs/tags/$tag"
           { sed 's/^/- /' "$RUNNER_TEMP/notes.txt"
-            printf '\nBuilt from upstream anomalyco/hex dev at %s, app id %s.\n\n' "${COMMIT:0:12}" "$APP_ID"
+            printf '\nBuilt from upstream anomalyco/hex dev at %s, app id %s.\n\n' "${UPSTREAM_SHA:0:12}" "$APP_ID"
             printf 'APK SHA-256: `%s`  \nSigning certificate SHA-256: `%s`\n' "$SHA" "$CERT"
           } > release.md
           gh release create "$tag" -R "$REPO" --verify-tag --latest=false --title "$APP_NAME $VERSION (build $BUILD)" \
