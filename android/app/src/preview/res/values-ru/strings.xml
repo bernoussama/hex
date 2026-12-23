@@ -4,10 +4,19 @@
     <string name="setup_choose_hex">Выберите клавиатуру Hex Preview</string>
     <string name="keyboard_hint_microphone">Разрешите Hex Preview доступ к микрофону</string>
     <!-- The Privacy page's last paragraph: the update check Play builds don't have (main's settings_privacy_updates is empty). -->
-    <string name="settings_privacy_updates">Чтобы находить обновления, Hex Preview запрашивает у GitHub последнюю версию, когда вы его открываете, и не чаще раза в день с клавиатуры. Этот запрос ничего не сообщает о вас или о том, что вы печатаете, хотя GitHub, как и любой сайт, видит ваш IP-адрес. Отключить это можно переключателем «Проверять обновления автоматически».</string>
+    <string name="settings_privacy_updates">Чтобы находить и устанавливать обновления, Hex Preview при открытии спрашивает у GitHub последнюю версию, не чаще раза в день с клавиатуры, а при нажатии «Скачать обновление» скачивает новый APK с GitHub. Эти запросы ничего не сообщают о вас или о том, что вы печатаете, хотя GitHub, как и любой сайт, видит ваш IP-адрес. Отключить проверки можно переключателем «Проверять обновления автоматически».</string>
     <string name="updates_available">Доступна Hex Preview %1$s (сборка %2$d)</string>
     <string name="updates_update">Скачать обновление</string>
-    <string name="updates_browser_note">Браузер скачает его с GitHub. Откройте загруженный файл и нажмите «Обновить», когда Android спросит. В первый раз Android попросит разрешить браузеру устанавливать приложения. Разрешите, вернитесь и снова нажмите на загруженный файл.</string>
+    <string name="updates_install_note">Hex Preview сам скачивает обновление и передаёт его установщику Android, который спрашивает перед установкой. В первый раз Android попросит разрешить Hex Preview устанавливать приложения.</string>
+    <string name="updates_downloading">Загрузка… %1$d%%</string>
+    <string name="updates_cancel">Отмена</string>
+    <string name="updates_opening_installer">Открытие установщика</string>
+    <string name="updates_retry">Повторить</string>
+    <string name="updates_browser">Скачать в браузере</string>
+    <string name="updates_error_connection">Не удалось подключиться к GitHub.</string>
+    <string name="updates_error_download">Загрузка не совпала с ожидаемой. Попробуйте снова.</string>
+    <string name="updates_error_install">Android не удалось установить обновление.</string>
+    <string name="updates_error_blocked">Android заблокировал установку.</string>
     <string name="updates_keyboard_note">Обновление ненадолго закроет клавиатуру. Нажмите на текстовое поле, чтобы вернуть её.</string>
     <string name="updates_auto">Проверять обновления автоматически</string>
     <string name="updates_auto_detail">Когда вы открываете Hex Preview и раз в день с клавиатуры</string>
