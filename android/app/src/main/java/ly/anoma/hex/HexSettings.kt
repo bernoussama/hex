@@ -63,7 +63,7 @@ import ly.anoma.hex.words.WordsStore
 private enum class Page(val title: Int) {
     Home(R.string.app_name), Dictation(R.string.settings_dictation), Keyboard(R.string.settings_keyboard), Privacy(R.string.settings_privacy),
     Labs(R.string.settings_labs),
-    Language(R.string.settings_dictation_language), Layout(R.string.settings_keyboard_layout), Height(R.string.settings_keyboard_height),
+    Language(R.string.settings_dictation_language), MyLanguages(R.string.your_languages), SpeechModel(R.string.dictate_with), Layout(R.string.settings_keyboard_layout), Height(R.string.settings_keyboard_height),
     Styles(R.string.settings_style),
     Policy(R.string.settings_privacy_policy), Licences(R.string.settings_licences), Licence(R.string.settings_licences),
     Feedback(R.string.feedback_send_feedback), Diagnostics(R.string.diagnostics),
@@ -72,7 +72,7 @@ private enum class Page(val title: Int) {
     WhileDictating(R.string.while_dictating), HardwareShortcuts(R.string.hardware_shortcut);
     val parent get() = when (this) {
         Diagnostics, KeyColors, HoldDelays, Holds, Sounds, WhileDictating, HardwareShortcuts -> Labs
-        Language, Styles, Replacements, WordsFile -> Dictation
+        Language, MyLanguages, SpeechModel, Styles, Replacements, WordsFile -> Dictation
         Layout, Height -> Keyboard
         Policy, Licences -> Privacy
         Licence -> Licences
@@ -170,7 +170,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val listenForLanguage = remember(revision) { speech.listenForLanguage }
     val selectedLanguage = remember(revision) { speech.language }
     val listening = selectedLanguage == null && automaticChoices.size > 1
-    val languageList = automaticChoices.joinToString(stringResource(R.string.language_list_separator)) { it.label }
+    val anyLanguage = remember(revision, LocalConfiguration.current) { speech.anyLanguage }
+    val languageList = if (anyLanguage) stringResource(R.string.any_language)
+        else automaticChoices.joinToString(stringResource(R.string.language_list_separator)) { it.label }
+    val modelLanguages = remember(revision) { speech.modelLanguages }
+    val myLanguages = remember(revision) { speech.myLanguages.filter { it in speech.modelLanguages } }
     val selectedLayout = remember(revision) { typing.pinnedLayout }
     val height = remember(revision) { typing.height }
     // Labs › Keyboard › Custom height: its percent stands in for Height's step while it is on.
@@ -179,11 +183,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val translate = remember(revision) { speech.translation }
     val translatable = remember(revision, LocalConfiguration.current) { speech.translatable }
     val clean = remember(revision) { speech.clean }
-    // Cleanup repairs English, Spanish, German, Norwegian and Indonesian. Automatic can choose among several:
-    // one without rules is enough that a switch reading On would promise a cleanup nothing runs.
-    val cleanAvailable = remember(revision, LocalConfiguration.current) {
-        (if (selectedLanguage != null) listOf(selectedLanguage) else automaticChoices).all { SpokenCleanup.supports(it.code) }
-    }
+    val cleanAvailable = remember(revision, LocalConfiguration.current) { speech.cleanAvailable }
     val lowercase = remember(revision) { speech.lowercase }
     val endWithPeriod = remember(revision) { speech.endWithPeriod }
     val formatLists = remember(revision) { speech.formatLists }
@@ -207,6 +207,8 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val storedFixes = remember(revision) { fixStore.hasRecords() }
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
+    val cohereNano = remember(revision) { speech.cohereNano }
+    val cohereModel = ModelStore.cohere.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -409,6 +411,14 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Rule(); Entry(stringResource(R.string.settings_dictation_language),
                                 if (selectedLanguage == null) languageList else null,
                                 selectedLanguage?.label ?: stringResource(R.string.settings_automatic), { open(Page.Language) })
+                            if (selectedLanguage == null) {
+                                Rule(); Entry(stringResource(R.string.your_languages), stringResource(R.string.your_languages_detail),
+                                    when (myLanguages.size) {
+                                        0 -> if (anyLanguage) stringResource(R.string.any_language) else "›"
+                                        1, 2 -> myLanguages.joinToString(stringResource(R.string.language_list_separator)) { it.label }
+                                        else -> stringResource(R.string.language_count, myLanguages.size)
+                                    }, { open(Page.MyLanguages) })
+                            }
                         }
                         Card {
                             // Whisper translates only into English, and Hex offers it only for Spanish: say which pair, and when
@@ -451,6 +461,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 ModelStore.State.Available -> null
                             } else if (english == ModelStore.State.Ready) stringResource(R.string.fast_english_in_use) else null
                             if (line != null) { Rule(); Entry(line, action = { open(Page.Labs) }, titleLines = 3) }
+                            Rule(); Entry(stringResource(R.string.dictate_with),
+                                value = stringResource(if (cohereNano) R.string.model_cohere else R.string.model_whisper),
+                                action = { open(Page.SpeechModel) })
                         }
                     }
                     Page.Keyboard -> {
@@ -742,6 +755,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.korean_layout), stringResource(R.string.korean_layout_detail),
                                     koreanLayout, noteLines = Int.MAX_VALUE) { typing.koreanLayout = it }
                                 Rule()
+                                Rule()
                                 Toggle(stringResource(R.string.learn_words), stringResource(R.string.learn_words_detail),
                                     learnWords) { typing.learnWords = it }
                                 Rule()
@@ -913,7 +927,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         // Layouts and dictation languages are separate lists that happen to match today.
                         val choices: List<Triple<String?, Boolean, () -> Unit>> =
                             if (layout) (listOf(null) + Spoken.available(arabicLayout, koreanLayout)).map { Triple(it?.label, it == selectedLayout, { typing.layout = it }) }
-                            else (listOf(null) + DictationLanguage.entries).map { Triple(it?.label, it == selectedLanguage, { speech.language = it }) }
+                            else (listOf(null) + DictationLanguage.entries.filter { it in modelLanguages || it == selectedLanguage }).map { Triple(it?.label, it == selectedLanguage, { speech.language = it }) }
                         choices.forEachIndexed { i, (label, chosen, pick) ->
                             if (i != 0) Rule()
                             // Automatic dictates in one language it picks, never the one spoken: its entry says which, now.
@@ -923,6 +937,46 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 else if (automaticChoices.size > 1) languageList
                                 else languageList + " · " + stringResource(R.string.dictation_language_automatic_detail),
                                 if (chosen) "✓" else "", { pick(); open(page.parent) })
+                        }
+                    }
+                    Page.MyLanguages -> Card {
+                        modelLanguages.forEachIndexed { i, it ->
+                            if (i != 0) Rule()
+                            Entry(it.label, value = if (it in myLanguages) "✓" else "", action = {
+                                speech.myLanguages = speech.myLanguages.let { saved -> if (it in saved) saved - it else saved + it }
+                            })
+                        }
+                        if (myLanguages.isNotEmpty()) {
+                            Rule(); Entry(stringResource(R.string.deselect_all), value = "", action = { speech.myLanguages = emptyList() })
+                        }
+                    }
+                    Page.SpeechModel -> {
+                        val size = ModelStore.cohere.megabytes
+                        Card {
+                            Entry(stringResource(R.string.model_whisper), stringResource(R.string.model_whisper_detail),
+                                if (cohereNano) "" else "✓", {
+                                    speech.cohereNano = false
+                                    // Stops a download under way and drops its partial file; a finished one stays.
+                                    if (cohereModel != ModelStore.State.Ready) ModelStore.cohere.delete(context)
+                                })
+                            Rule()
+                            Entry(stringResource(R.string.model_cohere), stringResource(R.string.model_cohere_detail, size),
+                                if (cohereNano) "✓" else "", { speech.cohereNano = true }, noteLines = Int.MAX_VALUE)
+                        }
+                        // Fetched only on a tap, Wi-Fi first like the other models; Whisper dictates until it is ready.
+                        if (cohereNano || cohereModel == ModelStore.State.Ready) Card {
+                            when (cohereModel) {
+                                ModelStore.State.Available -> Entry(stringResource(R.string.cohere_nano_download, size), value = "",
+                                    action = { ModelStore.cohere.download(context) })
+                                ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.cohere_nano_waiting_wifi, size),
+                                    value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.cohere.useMobileData(context) }, titleLines = 2)
+                                is ModelStore.State.Loading -> Entry(stringResource(R.string.cohere_nano_loading, size, cohereModel.percent))
+                                is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(cohereModel.problem)),
+                                    value = stringResource(R.string.model_try_again), action = { ModelStore.cohere.download(context) })
+                                ModelStore.State.Ready -> Entry(stringResource(R.string.cohere_nano_ready, size),
+                                    value = stringResource(R.string.fast_english_delete),
+                                    action = { ModelStore.cohere.delete(context); speech.cohereNano = false })
+                            }
                         }
                     }
                     Page.Policy, Page.Licences, Page.Licence -> {
