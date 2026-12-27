@@ -149,6 +149,11 @@
     <string name="settings_licences">Open-Source-Lizenzen</string>
     <string name="settings_labs">Labs</string>
     <string name="labs_dictation">Diktat</string>
+    <string name="while_dictating">Während des Diktierens</string>
+    <string name="while_dictating_detail">Was während des Zuhörens mit anderem Ton geschieht: „Nichts tun“ lässt ihn weiterlaufen, „Ton leiser“ dreht ihn leiser und „Medien pausieren“ hält ihn an.</string>
+    <string name="while_dictating_do_nothing">Nichts tun</string>
+    <string name="while_dictating_lower_audio">Ton leiser</string>
+    <string name="while_dictating_pause_media">Medien pausieren</string>
     <string name="fast_english">Schnelleres Diktat auf Englisch</string>
     <string name="fast_english_detail">Mehrfach schneller nach einem einmaligen Download von %1$d MB. Andere Sprachen bleiben unverändert.</string>
     <string name="fast_english_download">%1$d MB herunterladen</string>
