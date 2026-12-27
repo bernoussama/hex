@@ -1,16 +1,16 @@
 {
-  "versionCode": 3346,
-  "versionName": "0.2.4-preview.3346",
+  "versionCode": 3347,
+  "versionName": "0.2.4-preview.3347",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-27",
-  "commit": "1d1f32cd401ff97e45a0e03ce7e335aa30ad1f49",
+  "commit": "1423986f2c6cc0f4e7153aa691bc657963e603ad",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3346/Hexa-0.2.4-preview.3346.apk",
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3347/Hexa-0.2.4-preview.3347.apk",
     "size": 80027382,
-    "sha256": "f7eb6c77ccf6dc6de750b2c7a74a499f31fe37c4462fa88e410735e96aefa2ff"
+    "sha256": "838270820aca5dd36cbf03a8a24474ca461c9e358bfd01cadc9a6ac0d0ffa4ab"
   },
   "notes": [
-    "fix(android): keep the update download going when locked, and say why an install failed"
+    "Rebuilt from upstream 449e6d60c9e3"
   ]
 }
