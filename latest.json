@@ -1,16 +1,18 @@
 {
-  "versionCode": 3292,
-  "versionName": "0.2.4-preview.3292",
+  "versionCode": 3345,
+  "versionName": "0.2.4-preview.3345",
   "version": "0.2.4",
   "minSdk": 31,
-  "published": "2026-12-23",
-  "commit": "cd5b878a8e9a6f5a28ecbd3d579787da7fa2903e",
+  "published": "2026-12-27",
+  "commit": "839154c1f60bdfbfd02717cafc2415d758b0f70d",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3292/Hexa-0.2.4-preview.3292.apk",
-    "size": 76793086,
-    "sha256": "786e3da3f9930c0db6427ef0a0b05b683268e11e4b6b3bb9409a9b5ee49732dc"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3345/Hexa-0.2.4-preview.3345.apk",
+    "size": 80026770,
+    "sha256": "3902fc1bde48212edef778f23ea27b53d3b660e71b14449b5c24768ca06a5be3"
   },
   "notes": [
-    "Rebuilt from upstream 97884c29eb1e"
+    "android: Cohere Transcribe 2 Nano as an optional speech model, with Your languages and Arabic",
+    "android: add Cohere Transcribe 2 Nano dictation (Labs)",
+    "feat(android): add Ελληνικά dictation and the Greek keyboard (#4509) (#4510)"
   ]
 }
