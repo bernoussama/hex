@@ -1,25 +1,21 @@
 package ly.anoma.hex.speech
 
-/** The model a dictation runs on: today's ([Standard]), Labs › Faster English dictation's ([English]) or Labs ›
- * Cohere Nano dictation's ([Cohere]). */
+/** The model a dictation runs on: Whisper ([Standard]), Labs › Faster English dictation's ([English]) or the optional
+ * Cohere Transcribe 2 Nano ([Cohere]). */
 internal enum class Engine { Standard, English, Cohere }
 
-/** The languages Cohere Transcribe 2 Nano takes (the DictationLanguage codes of its 14 languages, less the ones
- * Hex has no dictation language for yet); anything else stays with today's model. */
-private val COHERE_LANGUAGES = setOf("en", "es", "de", "fr", "it", "nl", "pt", "pl", "zh", "ar")
+/** The dictation languages Cohere Transcribe 2 Nano takes. */
+internal val COHERE_LANGUAGES = setOf(DictationLanguage.English, DictationLanguage.Spanish, DictationLanguage.German,
+    DictationLanguage.French, DictationLanguage.Italian, DictationLanguage.Dutch, DictationLanguage.Portuguese,
+    DictationLanguage.Polish, DictationLanguage.Chinese, DictationLanguage.Greek, DictationLanguage.Arabic)
 
-/** The language hint for Cohere Nano, or null when a dictation stays with today's model: the lab off, a translation
- * (only Whisper translates), or a language the model doesn't take. */
-internal fun cohereLanguage(options: SpeechOptions): String? =
-    if (options.cohereNano && !options.translate) options.spoken.code.takeIf { it in COHERE_LANGUAGES } else null
-
-/** The model a dictation runs on, decided from the options captured when the dictation started, so changing the
- * language before it finishes doesn't move it. Cohere Nano takes every language it supports when its lab is on and its
- * model is downloaded (a missing or failed model falls back to today's). Faster English dictation takes English, and
- * only English, and stays with today's model for a translation or while Automatic chooses among several languages. */
+/** Decided from the options captured when the dictation started, so changing the language before it finishes doesn't
+ * move it. Faster English dictation takes a dictation that can only be English, ahead of Cohere Nano, as it is faster.
+ * Cohere Nano, when chosen, takes one whose every language it knows. A translation, another language or a missing or
+ * failed model stays with Whisper. */
 internal fun engineFor(options: SpeechOptions): Engine = when {
-    cohereLanguage(options) != null -> Engine.Cohere
     options.fastEnglish && options.spoken == DictationLanguage.English && !options.translate && options.candidates.size <= 1 -> Engine.English
+    options.cohereNano && !options.translate && options.languages.all { it in COHERE_LANGUAGES } -> Engine.Cohere
     else -> Engine.Standard
 }
 
@@ -29,7 +25,7 @@ internal enum class Unready { NoFile, LowMemory, LoadFailed }
 
 /** What the faster model did with a dictation. */
 internal sealed interface EnglishResult {
-    data class Text(val text: String) : EnglishResult
+    data class Text(val text: String, val heard: DictationLanguage? = null) : EnglishResult
     data class Unavailable(val why: Unready) : EnglishResult
     /** It ran and failed, or the person discarded the dictation while it ran. */
     data object Failed : EnglishResult
@@ -49,7 +45,9 @@ internal class LanguageChoice(val candidates: List<DictationLanguage>, val chose
 
 /** A dictation's text (null when it failed), the model that wrote it and, with Labs › Automatic listens for the language,
  * what it chose. */
-internal data class Decoded(val text: String?, val ran: RanOn = RanOn.Standard, val choice: LanguageChoice? = null) {
+internal data class Decoded(val text: String?, val ran: RanOn = RanOn.Standard, val choice: LanguageChoice? = null,
+                            /** The language Cohere Nano wrote, when it picked among several. */
+                            val heard: DictationLanguage? = null) {
     /** A shortage of memory sent it to today's model. */
     val lowMemory get() = ran == RanOn.LowMemory || ran == RanOn.CohereLowMemory
 }
@@ -63,7 +61,7 @@ internal fun transcribe(engine: Engine, pcm: ShortArray, count: Int, abandoned: 
     val fast = if (engine == Engine.Cohere) cohere else english
     val wrote = if (engine == Engine.Cohere) RanOn.Cohere else RanOn.Faster
     return when (val result = fast(pcm, count)) {
-        is EnglishResult.Text -> Decoded(result.text, wrote)
+        is EnglishResult.Text -> Decoded(result.text, wrote, heard = result.heard)
         is EnglishResult.Unavailable -> Decoded(standard(pcm, count), when (result.why) {
             Unready.NoFile -> if (engine == Engine.Cohere) RanOn.CohereNoFile else RanOn.NoFile
             Unready.LowMemory -> if (engine == Engine.Cohere) RanOn.CohereLowMemory else RanOn.LowMemory

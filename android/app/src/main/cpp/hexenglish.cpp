@@ -198,7 +198,7 @@ Java_ly_anoma_hex_speech_CohereNano_abort(JNIEnv *, jobject, jlong job) { cohere
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_CohereNano_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples, jint count,
-                                           jstring language, jlong job) {
+                                           jstring language, jobjectArray allowed, jlong job) {
     try {
         auto session = reinterpret_cast<transcribe_session *>(handle);
         if (!session || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
@@ -219,8 +219,26 @@ Java_ly_anoma_hex_speech_CohereNano_decode(JNIEnv *env, jobject, jlong handle, j
             if (env->ExceptionCheck()) return nullptr;
             if (!lang.empty()) languageCode = lang.c_str();
         }
+        // With no hint, the languages detection picks among, the first the fallback for a clip too short to tell.
+        std::vector<std::string> codes;
+        const jsize n_codes = allowed ? env->GetArrayLength(allowed) : 0;
+        for (jsize i = 0; i < n_codes; ++i) {
+            auto code = static_cast<jstring>(env->GetObjectArrayElement(allowed, i));
+            if (!code) continue;
+            const char *chars = env->GetStringUTFChars(code, nullptr);
+            if (chars) { codes.emplace_back(chars); env->ReleaseStringUTFChars(code, chars); }
+            env->DeleteLocalRef(code);
+            if (env->ExceptionCheck()) return nullptr;
+        }
+        std::vector<const char *> list;
+        for (const auto &code : codes) list.push_back(code.c_str());
         transcribe_run_params params;
         transcribe_run_params_init(&params);
+        if (!languageCode && !list.empty()) {
+            params.allowed_languages = list.data();
+            params.n_allowed_languages = static_cast<int32_t>(list.size());
+            params.fallback_language = list[0];
+        }
         params.task = TRANSCRIBE_TASK_TRANSCRIBE;
         params.timestamps = TRANSCRIBE_TIMESTAMPS_NONE;
         params.language = languageCode;
@@ -243,8 +261,11 @@ Java_ly_anoma_hex_speech_CohereNano_decode(JNIEnv *env, jobject, jlong handle, j
         if (status != TRANSCRIBE_OK) return nullptr;
         const char *text = transcribe_full_text(session);
         if (!text) return nullptr;
-        std::string bytes(text);
-        for (char &ch : bytes) if (ch == '\n') ch = ' ';
+        std::string body(text);
+        for (char &ch : body) if (ch == '\n') ch = ' ';
+        // The language it detected (empty with a hint) on the first line, then the text.
+        const char *heard = transcribe_detected_language(session);
+        const std::string bytes = std::string(heard ? heard : "") + '\n' + body;
         auto result = env->NewByteArray(static_cast<jsize>(bytes.size()));
         if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytes.size()), reinterpret_cast<const jbyte *>(bytes.data()));
         return result;

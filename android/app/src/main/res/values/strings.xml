@@ -169,8 +169,16 @@
     <!-- Dictation › Speech model, while Faster English dictation is on and downloaded. -->
     <string name="fast_english_in_use">English uses faster dictation (Labs).</string>
     <!-- Labs › Cohere Nano dictation: Cohere Transcribe 2 Nano, 14 languages including العربية. -->
-    <string name="cohere_nano">Cohere Nano dictation</string>
-    <string name="cohere_nano_detail">Writes English, العربية and eight more dictation languages after a one-time %1$d MB download. Other languages keep today’s model.</string>
+    <string name="dictate_with">Dictate with</string>
+    <string name="model_whisper">Whisper small</string>
+    <string name="model_whisper_detail">Every dictation language.</string>
+    <string name="model_cohere">Cohere nano</string>
+    <string name="model_cohere_detail">Fewer mistakes in English, العربية, Français, Español and seven more. One-time %1$d MB download.</string>
+    <string name="your_languages">Your languages</string>
+    <string name="your_languages_detail">Automatic picks only from these</string>
+    <string name="any_language">Any language</string>
+    <string name="language_count">%1$d languages</string>
+    <string name="deselect_all">Deselect all</string>
     <string name="cohere_nano_download">Download %1$d MB</string>
     <string name="cohere_nano_waiting_wifi">%1$d MB. Starts by itself on Wi-Fi.</string>
     <string name="cohere_nano_loading">Downloading %1$d MB · %2$d%%</string>

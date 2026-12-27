@@ -39,7 +39,7 @@ internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
         val decoded = SpeechModel.decode(app, pcm, count, options, job)
         return Heard(decoded.text, if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null,
-            decoded.choice?.takeIf { it.probabilities != null }?.language)
+            decoded.heard ?: decoded.choice?.takeIf { it.probabilities != null }?.language)
     }
     override fun abort(job: Long) = SpeechModel.abort(job)
     override fun spent(job: Long) = SpeechModel.spent(job)
@@ -76,6 +76,8 @@ internal object SpeechModel {
     /** Android's available memory below which an English dictation keeps today's model, when that is the one loaded,
      * rather than load another: loading is what gets the keyboard's process killed. */
     private const val SHORT_OF_MEMORY = 300_000_000L
+    /** The same for Cohere Nano, whose decode peaked at 673 MiB of resident memory on a host. */
+    private const val SHORT_OF_MEMORY_FOR_COHERE = 800_000_000L
 
     /** Debug builds only: core ratings that stand in for the kernel's, so an emulator (which rates none) can take the
      * pinned branch once. MainActivity sets it from `--es cpu_capacity 300,300,1024,1024` before anything reads them. */
@@ -149,10 +151,9 @@ internal object SpeechModel {
     @Synchronized fun decode(app: Context, pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Decoded {
         val before = opened
         decodeAt = 0L; decodeCpu = -1L; whisperRan = false
-        val nanoLanguage = cohereLanguage(options)
         val decoded = transcribe(engineFor(options), pcm, count, { abandoned == job },
             english = { audio, n -> openEnglish(app) ?: decodeEnglish(app, audio, n, options.recognitionHints, job) },
-            cohere = { audio, n -> openCohere(app) ?: decodeCohere(app, audio, n, nanoLanguage, job) },
+            cohere = { audio, n -> openCohere(app) ?: decodeCohere(app, audio, n, options.languages, job) },
             standard = { audio, n -> decodeStandard(app, audio, n, options.languages.joinToString(",") { it.code }, options.translate,
                 whisperPrompt(options.recognitionHints), job) })
         val ended = System.nanoTime()
@@ -199,10 +200,14 @@ internal object SpeechModel {
 
     /** Labs › Cohere Nano dictation: Cohere Transcribe 2 Nano's text for [pcm], in [language] ("en", "ar", …) or with
      * auto-detection when null. It writes its own punctuation and casing; Hex's formatting still applies after. */
-    private fun decodeCohere(app: Context, pcm: ShortArray, count: Int, language: String?, job: Long): EnglishResult {
+    private fun decodeCohere(app: Context, pcm: ShortArray, count: Int, languages: List<DictationLanguage>, job: Long): EnglishResult {
         decodeStarts()
-        return CohereNano.decode(cohere, pcm, count, language, job)
-            ?.decodeToString()?.trim()?.takeIf { it.isNotEmpty() }?.let(EnglishResult::Text) ?: EnglishResult.Failed
+        val one = languages.singleOrNull()
+        val bytes = CohereNano.decode(cohere, pcm, count, one?.code,
+            if (one == null) languages.map { it.code }.toTypedArray() else null, job) ?: return EnglishResult.Failed
+        val (heard, text) = bytes.decodeToString().split('\n', limit = 2).let { it[0] to it.getOrElse(1) { "" }.trim() }
+        return if (text.isEmpty()) EnglishResult.Failed
+            else EnglishResult.Text(text, if (one == null) DictationLanguage.matching(heard) else null)
     }
 
     /** English's typing model, shared with the keyboard when both run in the same process, for [SentenceEnds]. */
@@ -334,7 +339,7 @@ internal object SpeechModel {
     private fun openCohere(app: Context): EnglishResult.Unavailable? {
         if (cohere != 0L) return null
         val file = ModelStore.cohere.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
-        if (shortOfMemory(app)) return EnglishResult.Unavailable(Unready.LowMemory)
+        if (shortOfMemory(app, SHORT_OF_MEMORY_FOR_COHERE)) return EnglishResult.Unavailable(Unready.LowMemory)
         unload(); freeEnglish()
         val loadedSession = try {
             CohereNano.load(file.absolutePath, threads)
@@ -352,12 +357,12 @@ internal object SpeechModel {
 
     private fun freeCohere() { if (cohere != 0L) CohereNano.free(cohere); cohere = 0L }
 
-    private fun shortOfMemory(app: Context): Boolean {
+    private fun shortOfMemory(app: Context, needed: Long = SHORT_OF_MEMORY): Boolean {
         // Debug builds only: "adb shell setprop log.tag.HexLowMemory DEBUG" acts out a shortage, to see the fallback.
         if (BuildConfig.DEBUG && Log.isLoggable("HexLowMemory", Log.DEBUG)) return true
         val info = ActivityManager.MemoryInfo()
         app.getSystemService(ActivityManager::class.java)?.getMemoryInfo(info) ?: return false
-        return info.lowMemory || info.availMem < SHORT_OF_MEMORY
+        return info.lowMemory || info.availMem < needed
     }
 
     private fun keep() {
