@@ -4,10 +4,19 @@
     <string name="setup_choose_hex">选择 Hex Preview 键盘</string>
     <string name="keyboard_hint_microphone">请在 Hex Preview 中允许使用麦克风</string>
     <!-- The Privacy page's last paragraph: the update check Play builds don't have (main's settings_privacy_updates is empty). -->
-    <string name="settings_privacy_updates">为了查找更新，Hex Preview 会在你打开它时，以及每天最多一次在键盘上，向 GitHub 询问最新版本。这个请求不包含任何关于你或你输入内容的信息，不过和访问任何网站一样，GitHub 会看到你的网络地址。可以用“自动检查更新”关闭。</string>
+    <string name="settings_privacy_updates">为了查找和安装更新，Hex Preview 会在你打开它时，以及每天最多一次在键盘上，向 GitHub 询问最新版本；点按“下载更新”时，会从 GitHub 下载新的 APK。这些请求不包含任何关于你或你输入内容的信息，不过和访问任何网站一样，GitHub 会看到你的网络地址。可以用“自动检查更新”关闭检查。</string>
     <string name="updates_available">Hex Preview %1$s（版本号 %2$d）已可更新</string>
     <string name="updates_update">下载更新</string>
-    <string name="updates_browser_note">浏览器会从 GitHub 下载更新。打开下载的文件，在 Android 询问时点按“更新”。第一次时，Android 会请你允许浏览器安装应用。允许后返回，再点按一次下载的文件。</string>
+    <string name="updates_install_note">Hex Preview 会自行下载更新并交给 Android 的安装程序，安装前会先询问。第一次时，Android 会请你允许 Hex Preview 安装应用。</string>
+    <string name="updates_downloading">正在下载… %1$d%%</string>
+    <string name="updates_cancel">取消</string>
+    <string name="updates_opening_installer">正在打开安装程序</string>
+    <string name="updates_retry">重试</string>
+    <string name="updates_browser">在浏览器中下载</string>
+    <string name="updates_error_connection">无法连接到 GitHub。</string>
+    <string name="updates_error_download">下载内容不匹配，请重试。</string>
+    <string name="updates_error_install">Android 无法安装更新。</string>
+    <string name="updates_error_blocked">Android 已阻止安装。</string>
     <string name="updates_keyboard_note">更新时键盘会暂时关闭，点按文本框即可重新打开。</string>
     <string name="updates_auto">自动检查更新</string>
     <string name="updates_auto_detail">打开 Hex Preview 时，以及每天一次从键盘检查</string>

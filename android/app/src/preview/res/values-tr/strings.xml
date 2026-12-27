@@ -4,10 +4,19 @@
     <string name="setup_choose_hex">Hex Preview klavyesini seçin</string>
     <string name="keyboard_hint_microphone">Hex Preview\'da mikrofona izin verin</string>
     <!-- The Privacy page's last paragraph: the update check Play builds don't have (main's settings_privacy_updates is empty). -->
-    <string name="settings_privacy_updates">Güncellemeleri bulmak için Hex Preview, onu açtığınızda ve klavyeden günde en fazla bir kez GitHub\'a en son sürümünü sorar. Bu istek sizinle veya yazdıklarınızla ilgili hiçbir şey taşımaz; ancak her web sitesinde olduğu gibi GitHub internet adresinizi görür. “Güncellemeleri otomatik olarak denetle” ile kapatabilirsiniz.</string>
+    <string name="settings_privacy_updates">Güncellemeleri bulmak ve yüklemek için Hex Preview, açtığınızda ve klavyeden günde en fazla bir kez GitHub\'a en son sürümünü sorar ve Güncellemeyi indir\'e dokunduğunuzda yeni APK\'yı GitHub\'dan indirir. Bu istekler sizinle veya yazdıklarınızla ilgili hiçbir şey taşımaz; ancak her web sitesinde olduğu gibi GitHub internet adresinizi görür. Denetimleri “Güncellemeleri otomatik olarak denetle” ile kapatabilirsiniz.</string>
     <string name="updates_available">Hex Preview %1$s (derleme %2$d) kullanılabilir</string>
     <string name="updates_update">Güncellemeyi indir</string>
-    <string name="updates_browser_note">Tarayıcınız onu GitHub\'dan indirir. İndirilen dosyayı açın ve Android sorduğunda Güncelle\'ye dokunun. İlk seferde Android, tarayıcınızın uygulama yüklemesine izin vermenizi ister. İzin verin, geri dönün ve indirilen dosyaya yeniden dokunun.</string>
+    <string name="updates_install_note">Hex Preview güncellemeyi kendisi indirir ve yüklemeden önce soran Android\'in yükleyicisine verir. İlk seferde Android, Hex Preview\'ın uygulama yüklemesine izin vermenizi ister.</string>
+    <string name="updates_downloading">İndiriliyor… %1$d%%</string>
+    <string name="updates_cancel">İptal</string>
+    <string name="updates_opening_installer">Yükleyici açılıyor</string>
+    <string name="updates_retry">Yeniden dene</string>
+    <string name="updates_browser">Tarayıcıda indir</string>
+    <string name="updates_error_connection">GitHub\'a bağlanılamadı.</string>
+    <string name="updates_error_download">İndirme eşleşmedi. Yeniden deneyin.</string>
+    <string name="updates_error_install">Android güncellemeyi yükleyemedi.</string>
+    <string name="updates_error_blocked">Android yüklemeyi engelledi.</string>
     <string name="updates_keyboard_note">Güncelleme, klavyeyi bir anlığına kapatır. Geri getirmek için bir metin alanına dokunun.</string>
     <string name="updates_auto">Güncellemeleri otomatik olarak denetle</string>
     <string name="updates_auto_detail">Hex Preview\'u açtığınızda ve klavyeden günde bir kez</string>
