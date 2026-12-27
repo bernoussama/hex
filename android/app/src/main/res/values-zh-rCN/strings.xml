@@ -141,6 +141,11 @@
     <string name="settings_licences">开源许可</string>
     <string name="settings_labs">实验室</string>
     <string name="labs_dictation">听写</string>
+    <string name="while_dictating">听写时</string>
+    <string name="while_dictating_detail">Hex 聆听时如何处理其他音频：不做任何事会继续播放，降低音量会调低声音，暂停媒体会暂停播放。</string>
+    <string name="while_dictating_do_nothing">不做任何事</string>
+    <string name="while_dictating_lower_audio">降低音量</string>
+    <string name="while_dictating_pause_media">暂停媒体</string>
     <string name="fast_english">更快的英语听写</string>
     <string name="fast_english_detail">一次性下载 %1$d MB 后，英语听写快数倍。其他语言不受影响。</string>
     <string name="fast_english_download">下载 %1$d MB</string>
