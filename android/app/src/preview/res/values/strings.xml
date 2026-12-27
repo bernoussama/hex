@@ -33,4 +33,5 @@
     <string name="updates_ready">Update available</string>
     <string name="updates_strip">Hex Preview update available</string>
     <string name="updates_strip_dismiss">Dismiss</string>
+    <string name="updates_channel">Updates</string>
 </resources>

@@ -11,7 +11,8 @@ internal sealed interface InstallState {
         val percent: Int get() = InstallRules.percent(downloaded, total)
     }
     data object OpeningInstaller : InstallState
-    data class Failed(val problem: InstallProblem) : InstallState
+    /** [reason] is what Android said when its installer refused, to tell one failure from another. */
+    data class Failed(val problem: InstallProblem, val reason: String? = null) : InstallState
 }
 
 internal enum class InstallProblem { Connection, BadDownload, InstallFailed, Blocked }
@@ -52,20 +53,20 @@ internal object InstallRules {
     fun startFailed(state: InstallState, problem: InstallProblem): InstallState =
         if (state is InstallState.Idle || state is InstallState.Failed) InstallState.Failed(problem) else state
 
-    fun installerFailed(state: InstallState, problem: InstallProblem): InstallState =
-        if (state is InstallState.OpeningInstaller) InstallState.Failed(problem) else state
+    fun installerFailed(state: InstallState, problem: InstallProblem, reason: String? = null): InstallState =
+        if (state is InstallState.OpeningInstaller) InstallState.Failed(problem, reason) else state
 
     /** A Hex activity resumed after Android's installer confirmation was launched. If the state never advanced, return
      * to the Update button so another attempt is possible. */
     fun resumed(state: InstallState, confirmationLaunched: Boolean): InstallState =
         if (confirmationLaunched && state is InstallState.OpeningInstaller) InstallState.Idle else state
 
-    fun session(state: InstallState, outcome: InstallOutcome): InstallState = when {
+    fun session(state: InstallState, outcome: InstallOutcome, reason: String? = null): InstallState = when {
         state !is InstallState.OpeningInstaller -> state
         outcome == InstallOutcome.Success || outcome == InstallOutcome.Declined -> InstallState.Idle
         outcome == InstallOutcome.Pending -> state
-        outcome == InstallOutcome.Blocked -> InstallState.Failed(InstallProblem.Blocked)
-        else -> InstallState.Failed(InstallProblem.InstallFailed)
+        outcome == InstallOutcome.Blocked -> InstallState.Failed(InstallProblem.Blocked, reason)
+        else -> InstallState.Failed(InstallProblem.InstallFailed, reason)
     }
 }
 

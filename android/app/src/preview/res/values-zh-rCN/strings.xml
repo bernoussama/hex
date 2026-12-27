@@ -28,4 +28,5 @@
     <string name="updates_ready">有可用更新</string>
     <string name="updates_strip">Hex Preview 有可用更新</string>
     <string name="updates_strip_dismiss">关闭</string>
+    <string name="updates_channel">更新</string>
 </resources>

@@ -78,4 +78,9 @@ class InstallRulesTest {
         val failed = InstallState.Failed(InstallProblem.Connection)
         assertEquals(failed, InstallRules.resumed(failed, confirmationLaunched = true))
     }
+
+    @Test fun aRefusedInstallKeepsWhatAndroidSaid() {
+        assertEquals(InstallState.Failed(InstallProblem.InstallFailed, "status 1: INSTALL_FAILED_X"),
+            InstallRules.session(InstallState.OpeningInstaller, InstallOutcome.Failed, "status 1: INSTALL_FAILED_X"))
+    }
 }

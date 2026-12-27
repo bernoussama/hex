@@ -85,6 +85,7 @@ internal object Updates {
         @Volatile var cancelled = false
         @Volatile var sessionId = -1
         var confirmationLaunched = false
+        var release: Release? = null
     }
 
     private fun prefs(c: Context) = c.getSharedPreferences("updates", Context.MODE_PRIVATE)
@@ -101,8 +102,12 @@ internal object Updates {
         else prefs(c).edit().remove("release").apply()
         // Builds before in-app updates downloaded updates into the cache themselves. Downloads run on this same
         // single-thread worker, so this queued cleanup always finishes before any download starts.
-        worker.execute { File(c.cacheDir, "updates").deleteRecursively() }
+        // A file already downloaded for the release on offer is kept, to install without downloading it again.
+        val keep = (flow.value as? State.Available)?.release?.let { apk(c, it) }
+        worker.execute { File(c.cacheDir, "updates").listFiles()?.filter { it != keep }?.forEach { it.delete() } }
     }
+
+    private fun apk(c: Context, r: Release) = File(File(c.cacheDir, "updates"), "${r.code}.apk")
 
     private fun watchActivities(context: Context) {
         if (lifecycleWatched) return
@@ -223,42 +228,65 @@ internal object Updates {
     private fun startDownload(c: Context, r: Release) {
         val next = InstallRules.start(installFlow.value, r.size) ?: return
         val j = InstallJob()
+        j.release = r
         job = j
         permissionPending = false
         installFlow.value = next
-        // Each attempt has its own file, so a cancelled or stale attempt can delete its file without touching a newer
-        // download. The single worker also keeps the startup cleanup (queued before any download) out of the way.
-        val file = File(File(c.cacheDir, "updates"), "update-${++nextJob}.apk")
+        // Android 14+ cuts a plain download off once the phone is locked or Hex left; a user-initiated job keeps it
+        // going. If Android won't take the job, it downloads here as before.
+        if (Build.VERSION.SDK_INT >= 34 && UpdateJob.schedule(c, r)) return
+        download(c, j)
+    }
+
+    /** UpdateJob's start: false when there is nothing to download, as after the process was killed. */
+    internal fun runScheduled(c: Context, progress: (Int) -> Unit, done: () -> Unit): Boolean {
+        val j = job ?: return false
+        if (j.cancelled) return false
+        download(c, j, progress, done)
+        return true
+    }
+
+    /** Android stopped the job: the download ends at its next read, and the card offers Retry. */
+    internal fun jobStopped() {
+        val j = job ?: return
+        if (installFlow.value !is InstallState.Downloading) return
+        j.cancelled = true
+        job = null
+        installFlow.value = InstallRules.downloadFailed(installFlow.value, InstallProblem.Connection)
+    }
+
+    /** Downloads [j]'s release on the worker and hands it to the installer; [done] runs once that is over. */
+    private fun download(c: Context, j: InstallJob, progress: (Int) -> Unit = {}, done: () -> Unit = {}) {
+        val r = j.release ?: return
         worker.execute {
+            val file = apk(c, r)
             try {
-                Channel.download(r, file, onProgress = { done ->
-                    main.post { if (job === j && !j.cancelled) installFlow.value = InstallRules.progress(installFlow.value, done) }
-                }, cancelled = { j.cancelled })
-                if (j.cancelled) { file.delete(); return@execute }
-                main.post {
-                    if (job !== j || j.cancelled) { worker.execute { file.delete() }; return@post }
-                    installFlow.value = InstallRules.downloaded(installFlow.value)
-                    worker.execute { installSession(c, r, file, j) }
+                if (file.length() != r.size || sha256(file) != r.sha256) {
+                    var shown = -1
+                    Channel.download(r, file, onProgress = { bytes ->
+                        val percent = InstallRules.percent(bytes, r.size)
+                        if (percent != shown) { shown = percent; progress(percent) }
+                        main.post { if (job === j && !j.cancelled) installFlow.value = InstallRules.progress(installFlow.value, bytes) }
+                    }, cancelled = { j.cancelled })
                 }
+                if (j.cancelled) return@execute
+                main.post { if (job === j && !j.cancelled) installFlow.value = InstallRules.downloaded(installFlow.value) }
+                installSession(c, r, file, j)
             } catch (e: CancellationException) {
                 file.delete()
-            } catch (e: Channel.DownloadFailure) {
-                file.delete()
-                main.post {
-                    if (job === j && !j.cancelled) installFlow.value = InstallRules.downloadFailed(installFlow.value, e.problem)
-                }
             } catch (e: Exception) {
                 file.delete()
-                main.post {
-                    if (job === j && !j.cancelled) installFlow.value = InstallRules.downloadFailed(installFlow.value, InstallProblem.BadDownload)
-                }
+                val problem = (e as? Channel.DownloadFailure)?.problem ?: InstallProblem.BadDownload
+                main.post { if (job === j && !j.cancelled) installFlow.value = InstallRules.downloadFailed(installFlow.value, problem) }
+            } finally {
+                main.post(done)
             }
         }
     }
 
     private fun installSession(c: Context, r: Release, file: File, j: InstallJob) {
         try {
-            if (j.cancelled) { file.delete(); return }
+            if (j.cancelled) return
             val installer = c.getSystemService(PackageInstaller::class.java) ?: error("No PackageInstaller")
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(c.packageName)
@@ -281,7 +309,7 @@ internal object Updates {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
                 session.commit(status.intentSender)
             }
-            file.delete()
+            // The file stays until Android answers, so leaving its dialog doesn't cost another download.
         } catch (e: Exception) {
             file.delete()
             abandon(c, j)
@@ -289,7 +317,7 @@ internal object Updates {
                 if (job === j) {
                     job = null
                     val problem = if (e is SecurityException) InstallProblem.Blocked else InstallProblem.InstallFailed
-                    installFlow.value = InstallRules.installerFailed(installFlow.value, problem)
+                    installFlow.value = InstallRules.installerFailed(installFlow.value, problem, "${e.javaClass.simpleName}: ${e.message}")
                     clearCache(c)
                 }
             }
@@ -308,7 +336,7 @@ internal object Updates {
     }
 
     /** Called on the main thread by [InstallReceiver] with PackageInstaller's status for an install session. */
-    fun installStatus(context: Context, status: Int, sessionId: Int, confirmation: Intent?) {
+    fun installStatus(context: Context, status: Int, sessionId: Int, confirmation: Intent?, reason: String) {
         val c = context.applicationContext
         main.post {
             val j = job ?: return@post
@@ -334,7 +362,7 @@ internal object Updates {
                 launchPendingConfirmation()
                 return@post
             }
-            val next = InstallRules.session(installFlow.value, outcome)
+            val next = InstallRules.session(installFlow.value, outcome, reason)
             if (outcome != InstallOutcome.Success) abandon(c, j)
             if (job === j) job = null
             installFlow.value = next
@@ -387,6 +415,7 @@ internal object Updates {
         job?.cancelled = true
         job = null
         installFlow.value = next
+        appContext?.let(UpdateJob::cancel)
     }
 
     /** Download in browser: fallback after an in-app install failure. */
@@ -428,6 +457,7 @@ internal object Updates {
                             InstallProblem.InstallFailed -> R.string.updates_error_install
                             InstallProblem.Blocked -> R.string.updates_error_blocked
                         }), size = 14)
+                        current.reason?.let { Label(it, muted = true, size = 13, lines = 8) }
                         Primary(stringResource(R.string.updates_retry)) { update(c) }
                         Secondary(stringResource(R.string.updates_browser)) { openInBrowser(c) }
                     }

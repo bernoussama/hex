@@ -28,4 +28,5 @@
     <string name="updates_ready">Update verfügbar</string>
     <string name="updates_strip">Update für Hex Preview verfügbar</string>
     <string name="updates_strip_dismiss">Schließen</string>
+    <string name="updates_channel">Updates</string>
 </resources>

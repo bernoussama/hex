@@ -28,4 +28,5 @@
     <string name="updates_ready">Есть обновление</string>
     <string name="updates_strip">Есть обновление Hex Preview</string>
     <string name="updates_strip_dismiss">Закрыть</string>
+    <string name="updates_channel">Обновления</string>
 </resources>

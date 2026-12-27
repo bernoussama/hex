@@ -28,4 +28,5 @@
     <string name="updates_ready">Güncelleme var</string>
     <string name="updates_strip">Hex Preview güncellemesi var</string>
     <string name="updates_strip_dismiss">Kapat</string>
+    <string name="updates_channel">Güncellemeler</string>
 </resources>

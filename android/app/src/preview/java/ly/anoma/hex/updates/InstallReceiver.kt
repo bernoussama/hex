@@ -16,6 +16,7 @@ class InstallReceiver : BroadcastReceiver() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
             else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_INTENT)
         } else null
-        Updates.installStatus(context, status, session, confirmation)
+        val said = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+        Updates.installStatus(context, status, session, confirmation, listOfNotNull("status $status", said).joinToString(": "))
     }
 }
