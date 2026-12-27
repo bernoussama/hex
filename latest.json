@@ -1,18 +1,16 @@
 {
-  "versionCode": 3286,
-  "versionName": "0.2.4-preview.3286",
+  "versionCode": 3332,
+  "versionName": "0.2.4-preview.3332",
   "version": "0.2.4",
   "minSdk": 31,
-  "published": "2026-12-23",
-  "commit": "233e6764fd8c3177126d45a11a3a76d04c3ef46c",
+  "published": "2026-12-27",
+  "commit": "022ca7c8e811f715546761b048149d23f3966d46",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3286/HexPreview-0.2.4-preview.3286.apk",
+    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3332/HexPreview-0.2.4-preview.3332.apk",
     "size": 76771190,
-    "sha256": "5b05da7ba9367a56a913df0c6f03ac0a6deafe4cb2d2e4925e1eaa3b6d6b530b"
+    "sha256": "d88429755dcf32cc39527be9775aa9f86e21e9cc87b1baa5cad1a35f925dd7d4"
   },
   "notes": [
-    "android keyboard: regenerate emoji suggestions so sob gives 😭, add smirk/smirking → 😏 (#4382) (#4383)",
-    "android: Labs › Keyboard › Silent keys mutes the key click (off) (#4357) (#4358)",
-    "android: Labs › Keyboard › Clipboard keys puts Copy, Paste and Clipboard beside the Hex key (#4353) (#4354)"
+    "feat(android): add Ελληνικά dictation and the Greek keyboard (#4509) (#4510)"
   ]
 }
