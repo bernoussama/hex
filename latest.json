@@ -1,16 +1,16 @@
 {
-  "versionCode": 3350,
-  "versionName": "0.2.4-preview.3350",
+  "versionCode": 3351,
+  "versionName": "0.2.4-preview.3351",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-28",
-  "commit": "bf2c9155d93221865058dd7c4c54d254a5d9165c",
+  "commit": "edfbb04683dd5ef660db4c058fb2597db34257f6",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3350/Hexa-0.2.4-preview.3350.apk",
-    "size": 80043794,
-    "sha256": "79e2c2adf8ccfb992bc46486e5abb6d697d8e38d579b8c6df050afd82dd80ca9"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3351/Hexa-0.2.4-preview.3351.apk",
+    "size": 80043790,
+    "sha256": "49bd69ee77dac1bf59deb9dcbec0649d9e2bfb3b88c1e45c50de7d3a7a8759e9"
   },
   "notes": [
-    "android: transcribe Cohere Nano at pauses while recording, and repack its weights for ARM"
+    "fix(android): detect the dot-product processor from /proc/cpuinfo"
   ]
 }
