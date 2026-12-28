@@ -64,8 +64,7 @@ internal object Diagnostics {
     /** A way to run the clip: [threads] threads, [pool] of them kept ready with the model (0: new ones per graph) on
      * the cores [mask] names (0: any core), or with Faster English dictation's model ([english]). */
     private class Mode(val label: String, val threads: Int, val pool: Int, val mask: Long = 0, val english: Boolean = false,
-                       /** With Cohere Nano: whether its weights are repacked for the processor (null: not Cohere). */
-                       val repack: Boolean? = null)
+                       val cohere: Boolean = false)
 
     /** Each way to keep the threads, named by what it does so reports from different builds read the same: ggml's
      * default of new threads for every graph, a kept pool on any core, the same pool on the fast cores (only where Hex
@@ -83,8 +82,7 @@ internal object Diagnostics {
             Mode(KEPT_SIX, 6, 6, SpeechModel.poolMask).takeIf { fastCores(capacities) >= 6 },
             // Labs › Faster English dictation's model, once it is downloaded, whether or not its switch is on.
             Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null },
-            Mode(COHERE_MODE, threads, 0, repack = true).takeIf { ModelStore.cohere.installed(c) != null },
-            Mode(COHERE_PLAIN_MODE, threads, 0, repack = false).takeIf { ModelStore.cohere.installed(c) != null })
+            Mode(COHERE_MODE, threads, 0, cohere = true).takeIf { ModelStore.cohere.installed(c) != null })
     }
 
     sealed interface Speed {
@@ -189,13 +187,13 @@ internal object Diagnostics {
             val before = sched()
             val sampler = CoreSampler(THREAD, cores(), parseCpuList(before.allowed)).also { it.start() }
             // Negative jobs: no dictation's ✕ (MicCapture counts up from 1) can stop this decode.
-            val measured = if (mode.repack != null) SpeechModel.measureCohere(c, pcm, mode.repack, -(++jobs))
+            val measured = if (mode.cohere) SpeechModel.measureCohere(c, pcm, -(++jobs))
                 else if (mode.english) SpeechModel.measureEnglish(c, pcm, -(++jobs))
                 else SpeechModel.measure(c, pcm, mode.threads, mode.pool, mode.mask, -(++jobs))
             val (cores, clocks) = sampler.stop()
             if (measured == null) { into.value = Speed.Failed; return }
             runs += Run(mode.label, number, measured.downloaded, measured.wallMs, measured.cpuMs, measured.timings, measured.text,
-                before, sched(), cores, clocks, if (mode.english || mode.repack != null) SpeechModel.threads else 0)
+                before, sched(), cores, clocks, if (mode.english || mode.cohere) SpeechModel.threads else 0)
         }
         into.value = Speed.Done(runs, pcm.size / 16_000.0)
     }
@@ -450,7 +448,6 @@ internal fun cgroupSummary(text: String) = text.lines().map { it.trim() }.filter
 /** The speed test's mode with Faster English dictation's model. */
 internal const val FASTER_MODE = "faster English dictation"
 internal const val COHERE_MODE = "Cohere nano"
-internal const val COHERE_PLAIN_MODE = "Cohere nano, weights not repacked"
 
 /** The speed test's rows, the same words in every build from 2412 on. */
 internal const val NEW_THREADS = "new threads every graph"
@@ -671,7 +668,7 @@ internal fun report(facts: List<String>?, app: Diagnostics.Speed, keyboard: Diag
                 if (shared.isNotEmpty()) append("  same for every run: ").append(schedLine(shared)).append('\n')
                 speed.runs.forEach { append("  ").append(runLines(it, shared.keys)).append('\n') }
                 // Each model's text once: the faster model's punctuation needn't match today's.
-                val cohere = speed.runs.filter { it.mode == COHERE_MODE || it.mode == COHERE_PLAIN_MODE }
+                val cohere = speed.runs.filter { it.mode == COHERE_MODE }
                 val (standard, faster) = (speed.runs - cohere.toSet()).partition { it.mode != FASTER_MODE }
                 for ((label, runs) in listOf("text" to standard, "$FASTER_MODE text" to faster, "$COHERE_MODE text" to cohere)) {
                     if (runs.isEmpty()) continue

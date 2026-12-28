@@ -975,7 +975,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     value = stringResource(R.string.model_try_again), action = { ModelStore.cohere.download(context) })
                                 ModelStore.State.Ready -> Entry(stringResource(R.string.cohere_nano_ready, size),
                                     value = stringResource(R.string.fast_english_delete),
-                                    action = { ModelStore.cohere.delete(context); speech.cohereNano = false })
+                                    action = { ModelStore.cohere.delete(context); ModelStore.deleteOldCohere(context); speech.cohereNano = false })
                             }
                         }
                     }
