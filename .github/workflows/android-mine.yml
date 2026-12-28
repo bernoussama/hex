@@ -42,7 +42,7 @@ jobs:
         run: |
           git init -q src && cd src
           git sparse-checkout init --cone
-          git sparse-checkout set android resources/audio/sounds tests/fixtures/hex-words
+          git sparse-checkout set android resources/audio/sounds tests/fixtures/hex-words ios/HEXShared/FullKeyboard/Emoji
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git fetch -q --filter=blob:none "$UPSTREAM" dev
           git checkout -q FETCH_HEAD
