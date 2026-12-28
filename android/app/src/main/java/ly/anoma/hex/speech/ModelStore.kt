@@ -29,6 +29,15 @@ internal fun unmeteredNetwork(context: Context): Boolean? {
 private fun unmetered(capabilities: NetworkCapabilities) = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)
 
+/** Where a model may be fetched from, checked at every redirect: Hugging Face, and GitHub's release downloads for
+ * Cohere Nano. */
+internal fun modelSource(url: URL): Boolean {
+    val host = url.host.lowercase(java.util.Locale.ROOT)
+    return url.protocol == "https" && url.userInfo == null && url.port in listOf(-1, 443) &&
+        (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co" ||
+            host == "github.com" || host == "release-assets.githubusercontent.com")
+}
+
 /** A Wi-Fi-first download waits on a network that charges for data, unless the person chose mobile data for it. With
  * no network at all it goes ahead and fails as before, saying there's no connection. */
 internal fun waitsForWifi(mobileDataChosen: Boolean, unmetered: Boolean?) = !mobileDataChosen && unmetered == false
@@ -42,7 +51,7 @@ internal interface OfflineScreen
  * phone, when Hex is opened). The keyboard never calls it. A wifiFirst download (both models, whoever asked) waits for
  * an unmetered network ([State.WaitingForWifi]) unless the person chooses mobile data. */
 internal class ModelStore private constructor(private val name: String, private val size: Long, private val hash: String,
-                                              private val url: String, private val extension: String,
+                                              internal val url: String, private val extension: String,
                                               internal val wifiFirst: Boolean = false) {
     companion object {
         /** Whisper small, the default speech model. */
@@ -53,6 +62,15 @@ internal class ModelStore private constructor(private val name: String, private 
         val english = ModelStore("parakeet-tdt_ctc-110m", 135373280L, "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
             "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf/resolve/1c3f0d5378fdd358905cc410a93ed9e64f52d170/parakeet-tdt_ctc-110m-Q8_0.gguf",
             "gguf", wifiFirst = true)
+        /** The optional speech model: Cohere Transcribe 2 Nano, 8-bit, in tstt's format, as tstt's authors converted it. */
+        val cohere = ModelStore("cohere-transcribe-2.0-nano", 445565308L, "f0a4de440b240bf4703122749826814f3f21194d1568dac0f14887fcc48762fe",
+            "https://github.com/spelabs-ai/tstt/releases/download/v0.3.0/cohere_nano.q8.tstt", "tstt", wifiFirst = true)
+        /** The same model as builds up to 3351 downloaded it, for transcribe.cpp. */
+        private const val OLD_COHERE = "cohere-transcribe-2.0-nano-96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81.gguf"
+        /** Whether an earlier build's Cohere Nano file is still on the phone. */
+        fun hasOldCohere(context: Context) = File(context.noBackupFilesDir, OLD_COHERE).isFile
+        /** Frees its 335 MB once the new file is in, or when the person deletes the download. */
+        fun deleteOldCohere(context: Context) { File(context.noBackupFilesDir, OLD_COHERE).delete() }
     }
 
     enum class Problem { Connection, Server, Space }
@@ -296,9 +314,7 @@ internal class ModelStore private constructor(private val name: String, private 
     private fun open(from: Long): HttpsURLConnection? {
         var target = URL(url)
         repeat(6) {
-            val host = target.host.lowercase(java.util.Locale.ROOT)
-            if (target.protocol != "https" || target.userInfo != null || target.port !in listOf(-1, 443) ||
-                !(host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")) throw Failure(Problem.Server)
+            if (!modelSource(target)) throw Failure(Problem.Server)
             val http = target.openConnection() as HttpsURLConnection
             try {
                 http.instanceFollowRedirects = false

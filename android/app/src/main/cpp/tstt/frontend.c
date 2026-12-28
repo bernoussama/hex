@@ -1,0 +1,245 @@
+/* Log-mel front-end matching NeMo AudioToMelSpectrogramPreprocessor as configured for this model:
+ * pre-emphasis 0.97 -> STFT (n_fft 512, hop 160, 400-sample Hann periodic=False zero-padded to 512, center=True with
+ * reflect padding) -> power spectrum -> n_mel-bin (80 or 128) Slaney mel (matrix from the checkpoint) -> log(x + 2^-24)
+ * -> per-feature mean/std normalization over the utterance (std uses N-1, +1e-5). No dither at inference. */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include "internal.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+#define NFFT 512
+#define HOP 160
+#define WIN 400
+#define NBIN (NFFT / 2 + 1)
+
+#define NC (NFFT / 2) /* complex FFT size used for the real 512-point transform */
+
+/* in-place iterative radix-2 complex FFT of size NC = 256 */
+static float tw_c[NC / 2], tw_s[NC / 2], rt_c[NC + 1], rt_s[NC + 1];
+static int fft_done = 0;
+static void fft_init(void) {
+    if (fft_done) return;
+#ifdef TSTT_FLOAT_ONLY
+    for (int i = 0; i < NC / 2; i++) tw_c[i] = cosf(2.0f * (float)M_PI * i / NC), tw_s[i] = -sinf(2.0f * (float)M_PI * i / NC);
+    for (int k = 0; k <= NC; k++) rt_c[k] = cosf(2.0f * (float)M_PI * k / NFFT), rt_s[k] = -sinf(2.0f * (float)M_PI * k / NFFT);
+#else
+    for (int i = 0; i < NC / 2; i++) tw_c[i] = (float)cos(2.0 * M_PI * i / NC), tw_s[i] = (float)-sin(2.0 * M_PI * i / NC);
+    for (int k = 0; k <= NC; k++) rt_c[k] = (float)cos(2.0 * M_PI * k / NFFT), rt_s[k] = (float)-sin(2.0 * M_PI * k / NFFT);
+#endif
+    fft_done = 1;
+}
+/* Called from model load, so the tables exist before any (possibly concurrent) transcription. */
+void tstt_frontend_init(void) { fft_init(); }
+static void fft256(float *re, float *im) {
+    for (int i = 1, j = 0; i < NC; i++) { /* bit reversal */
+        int bit = NC >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) {
+            float t = re[i]; re[i] = re[j]; re[j] = t;
+            t = im[i]; im[i] = im[j]; im[j] = t;
+        }
+    }
+    for (int len = 2; len <= NC; len <<= 1) {
+        int half = len >> 1, step = NC / len;
+        for (int i = 0; i < NC; i += len)
+            for (int k = 0; k < half; k++) {
+                float wr = tw_c[k * step], wi = tw_s[k * step];
+                float xr = re[i + k + half] * wr - im[i + k + half] * wi;
+                float xi = re[i + k + half] * wi + im[i + k + half] * wr;
+                re[i + k + half] = re[i + k] - xr; im[i + k + half] = im[i + k] - xi;
+                re[i + k] += xr; im[i + k] += xi;
+            }
+    }
+}
+/* power spectrum |X[k]|^2, k = 0..256, of a real 512-sample frame (packed as 256 complex values) */
+static void power512(const float *x, float *pw, float *re, float *im) {
+    for (int n = 0; n < NC; n++) re[n] = x[2 * n], im[n] = x[2 * n + 1];
+    fft256(re, im);
+    for (int k = 0; k <= NC; k++) {
+        int a = k % NC, b = (NC - k) % NC;
+        float er = 0.5f * (re[a] + re[b]), ei = 0.5f * (im[a] - im[b]);  /* even part */
+        float or_ = 0.5f * (im[a] + im[b]), oi = -0.5f * (re[a] - re[b]); /* odd part */
+        float xr = er + rt_c[k] * or_ - rt_s[k] * oi, xi = ei + rt_c[k] * oi + rt_s[k] * or_;
+        pw[k] = xr * xr + xi * xi;
+    }
+}
+
+int tstt_mel_frames(int L) { return L < 2 ? 0 : L / HOP + 1; }
+
+/* pre-emphasized sample j of the reflect-padded signal (torch.stft center=True), computed on the fly so no padded
+ * copy of the audio is ever allocated: p[0] = x[0], p[j] = x[j] - 0.97 x[j-1]; p[-i] = p[i], p[L-1+i] = p[L-1-i]
+ * (clamped to the signal for very short inputs, as before). */
+static inline float pre(const float *x, int L, int j) {
+    if (j < 0) j = -j < L ? -j : L - 1;
+    else if (j > L - 1) { const int i = j - (L - 1); j = L - 1 - i >= 0 ? L - 1 - i : 0; }
+    return j == 0 ? x[0] : x[j] - 0.97f * x[j - 1];
+}
+
+/* Non-zero bin range [lo, hi) of each mel filter row (nbin bins per row). */
+static void fb_ranges(const float *fb, int nbin, int n_mel, uint16_t *lo, uint16_t *hi) {
+    for (int m = 0; m < n_mel; m++) {
+        lo[m] = (uint16_t)nbin, hi[m] = 0;
+        for (int k = 0; k < nbin; k++)
+            if (fb[m * nbin + k] != 0.f) { lo[m] = (uint16_t)(k < lo[m] ? k : lo[m]); hi[m] = (uint16_t)(k + 1); }
+    }
+}
+#ifdef TSTT_COHERE
+#define LOHI_MAX 256 /* Cohere allows up to 256 mel bins */
+#else
+#define LOHI_MAX TSTT_NMEL_MAX
+#endif
+
+/* Log-mel of frames [t0, t1) into mel [T][n_mel] (rows t0..t1-1), before normalization. Frames are independent, so
+ * the caller may compute ranges in parallel. scr: TSTT_MEL_SCRATCH_FLOATS floats (keeps C stack small for MCUs).
+ * zero_pad = 0: NeMo (reflect padding, see pre()); 1: Cohere (constant zero padding). */
+void tstt_mel_range_s(const float *window, const float *fb, const float *audio, int L, int n_mel, int t0, int t1, float *mel,
+                      float *scr, int zero_pad) {
+    const int pad = NFFT / 2;
+    float *fr = scr, *pw = fr + NFFT, *re = pw + NBIN, *im = re + NC;
+    uint16_t lo[LOHI_MAX], hi[LOHI_MAX];
+    if (n_mel > LOHI_MAX) return;
+    fb_ranges(fb, NBIN, n_mel, lo, hi);
+    const int woff = (NFFT - WIN) / 2;
+    for (int t = t0; t < t1; t++) {
+        const int j0 = t * HOP + woff - pad; /* first signal index of this window */
+        memset(fr, 0, sizeof(float) * NFFT);
+        if (j0 >= 1 && j0 + WIN <= L)
+            for (int n = 0; n < WIN; n++) fr[woff + n] = (audio[j0 + n] - 0.97f * audio[j0 + n - 1]) * window[n];
+        else if (!zero_pad)
+            for (int n = 0; n < WIN; n++) fr[woff + n] = pre(audio, L, j0 + n) * window[n];
+        else
+            for (int n = 0; n < WIN; n++) {
+                const int j = j0 + n;
+                float v = 0.f;
+                if (j == 0 && L > 0) v = audio[0];
+                else if (j > 0 && j < L) v = audio[j] - 0.97f * audio[j - 1];
+                fr[woff + n] = v * window[n];
+            }
+        power512(fr, pw, re, im);
+        for (int m = 0; m < n_mel; m++) {
+            const float *w = fb + m * NBIN;
+            float acc = 0.f;
+            for (int k = lo[m]; k < hi[m]; k++) acc += w[k] * pw[k];
+            mel[(size_t)t * n_mel + m] = logf(acc + 5.9604644775390625e-08f); /* 2^-24 */
+        }
+    }
+}
+
+/* per-feature mean/std normalization over the T frames, in place */
+void tstt_mel_normalize(float *mel, int T, int n_mel) {
+    for (int m = 0; m < n_mel; m++) {
+#ifdef TSTT_FLOAT_ONLY
+        float mean = 0.f, var = 0.f;
+        for (int t = 0; t < T; t++) mean += mel[(size_t)t * n_mel + m];
+        mean /= (float)T;
+        for (int t = 0; t < T; t++) { float d = mel[(size_t)t * n_mel + m] - mean; var += d * d; }
+        float sd = sqrtf(var / (float)(T > 1 ? T - 1 : 1)) + 1e-5f;
+        for (int t = 0; t < T; t++) mel[(size_t)t * n_mel + m] = (mel[(size_t)t * n_mel + m] - mean) / sd;
+#else
+        double mean = 0, var = 0;
+        for (int t = 0; t < T; t++) mean += mel[(size_t)t * n_mel + m];
+        mean /= T;
+        for (int t = 0; t < T; t++) var += (mel[(size_t)t * n_mel + m] - mean) * (mel[(size_t)t * n_mel + m] - mean);
+        float sd = (float)sqrt(var / (T > 1 ? T - 1 : 1)) + 1e-5f;
+        for (int t = 0; t < T; t++) mel[(size_t)t * n_mel + m] = (float)((mel[(size_t)t * n_mel + m] - mean) / sd);
+#endif
+    }
+}
+
+#ifdef TSTT_COHERE
+/* Cohere Transcribe 2 front-end (CohereAsrFeatureExtractor): as NeMo's, but center=True with CONSTANT zero padding
+ * (tstt_mel_range_s with zero_pad = 1), n_mel 128, and T = L / 160 valid frames. Clips with L < 320 produce T <= 1
+ * frames (variance would divide by T-1 = 0), so return 0. */
+int tstt_mel_frames_cohere(int L) { return L < 2 * HOP ? 0 : L / HOP; }
+#endif
+
+#ifdef TSTT_WHISPER
+/* Whisper front-end (whisper/audio.py log_mel_spectrogram on audio followed by 30 s of zeros): no pre-emphasis,
+ * periodic 400-point Hann, 400-point DFT, center=True (reflect padding on the left; the right edge only sees the zeros),
+ * power -> Slaney mel -> log10(max(x, 1e-10)) -> max(x, max(x) - 8) over the window -> (x + 4) / 4. */
+#define WFFT 400
+#define WNC 200 /* complex FFT size of the real 400-point transform */
+static float wt_c[WNC], wt_s[WNC], wr_c[WNC + 1], wr_s[WNC + 1]; /* exp(-2 pi i k / 200), exp(-2 pi i k / 400) */
+void tstt_frontend_init_whisper(void) {
+    static int done = 0;
+    if (done) return;
+    for (int i = 0; i < WNC; i++) wt_c[i] = (float)cos(2.0 * M_PI * i / WNC), wt_s[i] = (float)-sin(2.0 * M_PI * i / WNC);
+    for (int k = 0; k <= WNC; k++) wr_c[k] = (float)cos(2.0 * M_PI * k / WFFT), wr_s[k] = (float)-sin(2.0 * M_PI * k / WFFT);
+    done = 1;
+}
+/* Out-of-place Stockham FFT of size 200 = 4 * 5 * 5 * 2, natural order in and out; the result ends up back in re / im
+ * (four passes). Each pass is a direct radix-p DFT whose innermost loop runs over the stride (vectorizable). */
+static void fft200(float *re, float *im, float *tr, float *ti) {
+    static const int radix[4] = {4, 5, 5, 2};
+    int n = WNC, s = 1;
+    for (int pass = 0; pass < 4; pass++) {
+        const int p = radix[pass], m = n / p;
+        for (int q = 0; q < m; q++)
+            for (int k = 0; k < p; k++) {
+                float *yr = tr + s * (p * q + k), *yi = ti + s * (p * q + k);
+                const float *x0 = re + s * q, *i0 = im + s * q;
+                const float ar = wt_c[q * k * s], ai = wt_s[q * k * s]; /* q k < n: index < 200 */
+                for (int j = 0; j < s; j++) yr[j] = x0[j] * ar - i0[j] * ai, yi[j] = x0[j] * ai + i0[j] * ar;
+                for (int r = 1; r < p; r++) {
+                    const int w = (q * k * s + r * k % p * (WNC / p)) % WNC;
+                    const float wr = wt_c[w], wi = wt_s[w], *xr = re + s * (q + m * r), *xi = im + s * (q + m * r);
+                    for (int j = 0; j < s; j++) yr[j] += xr[j] * wr - xi[j] * wi, yi[j] += xr[j] * wi + xi[j] * wr;
+                }
+            }
+        float *t = re; re = tr; tr = t;
+        t = im; im = ti; ti = t;
+        n = m;
+        s *= p;
+    }
+}
+
+int tstt_mel_frames_whisper(int L, int T) {
+    const int n = (L + WFFT / 2 + HOP - 1) / HOP; /* frame t covers samples [160 t - 200, 160 t + 200) */
+    return n < T ? n : T;
+}
+
+void tstt_mel_range_whisper(const float *window, const float *fb, const float *audio, int L, int n_mel, int t0, int t1,
+                            float *mel, float *scr) {
+    enum { WB = WFFT / 2 + 1 };
+    float *fr = scr, *pw = fr + WFFT, *re = pw + WB, *im = re + WNC, *tr = im + WNC, *ti = tr + WNC;
+    uint16_t lo[256], hi[256];
+    if (n_mel > 256) return;
+    fb_ranges(fb, WB, n_mel, lo, hi);
+    for (int t = t0; t < t1; t++) {
+        const int j0 = t * HOP - WFFT / 2;
+        for (int n = 0; n < WFFT; n++) {
+            const int j = j0 + n < 0 ? -(j0 + n) : j0 + n;
+            fr[n] = j < L ? audio[j] * window[n] : 0.f;
+        }
+        for (int n = 0; n < WNC; n++) re[n] = fr[2 * n], im[n] = fr[2 * n + 1];
+        fft200(re, im, tr, ti);
+        for (int k = 0; k <= WNC; k++) { /* split into the transforms of the even and odd samples, as power512 */
+            const int a = k % WNC, b = (WNC - k) % WNC;
+            const float er = 0.5f * (re[a] + re[b]), ei = 0.5f * (im[a] - im[b]);
+            const float or_ = 0.5f * (im[a] + im[b]), oi = -0.5f * (re[a] - re[b]);
+            const float xr = er + wr_c[k] * or_ - wr_s[k] * oi, xi = ei + wr_c[k] * oi + wr_s[k] * or_;
+            pw[k] = xr * xr + xi * xi;
+        }
+        for (int m = 0; m < n_mel; m++) {
+            const float *w = fb + m * WB;
+            float acc = 0.f;
+            for (int k = lo[m]; k < hi[m]; k++) acc += w[k] * pw[k];
+            mel[(size_t)t * n_mel + m] = log10f(acc > 1e-10f ? acc : 1e-10f);
+        }
+    }
+}
+
+void tstt_mel_finish_whisper(float *mel, int Ta, int T, int n_mel) {
+    const size_t na = (size_t)Ta * n_mel, n = (size_t)T * n_mel;
+    float mx = -10.f; /* log10(1e-10): silence and padding */
+    for (size_t i = 0; i < na; i++) mx = mel[i] > mx ? mel[i] : mx;
+    const float floor_ = mx - 8.f;
+    for (size_t i = 0; i < na; i++) mel[i] = ((mel[i] > floor_ ? mel[i] : floor_) + 4.f) / 4.f;
+    const float pad = ((-10.f > floor_ ? -10.f : floor_) + 4.f) / 4.f;
+    for (size_t i = na; i < n; i++) mel[i] = pad;
+}
+#endif
