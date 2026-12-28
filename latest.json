@@ -1,16 +1,16 @@
 {
-  "versionCode": 3348,
-  "versionName": "0.2.4-preview.3348",
+  "versionCode": 3349,
+  "versionName": "0.2.4-preview.3349",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-28",
-  "commit": "2014e147c411756dc1fc0917890576103838439b",
+  "commit": "2428c30129f6f2a87ee19a3e172cbf91c121c50c",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3348/Hexa-0.2.4-preview.3348.apk",
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3349/Hexa-0.2.4-preview.3349.apk",
     "size": 80027382,
-    "sha256": "74e3886bba8f834d056b17739311531f7b4990498a7b68db6b2d794f31ce7dc8"
+    "sha256": "903ff1a0627ddeaecc36ab9bd41669fb174b65660f1aa4aa3943dab97746fe77"
   },
   "notes": [
-    "fix(android): get the installer from PackageManager, so in-app updates install"
+    "Rebuilt from upstream dc6f7271e5d9"
   ]
 }
