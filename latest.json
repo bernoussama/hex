@@ -1,17 +1,16 @@
 {
-  "versionCode": 3361,
-  "versionName": "0.2.4-preview.3361",
+  "versionCode": 3365,
+  "versionName": "0.2.4-preview.3365",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-28",
-  "commit": "5d59cd71439940f5d0aa5c5ba19552a1e036c08c",
+  "commit": "3c79e2f658a5b37d5d7966e0e497923a6d59b6dd",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3361/Hexa-0.2.4-preview.3361.apk",
-    "size": 79693961,
-    "sha256": "10a8ebf5a6ebf8072646b01658f02749c27e90755272d37e9e3e514e77411da1"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3365/Hexa-0.2.4-preview.3365.apk",
+    "size": 79136905,
+    "sha256": "54b0569b872c8b169f3dc33fc46ee71d153514bd9f9e52cd0b23ba55d60af55e"
   },
   "notes": [
-    "android: let the model downloader fetch from GitHub releases, so Cohere Nano downloads",
-    "android: Labs › Keyboard › Split keyboard when unfolded (two halves on foldables and tablets) (#4636) (#4637)"
+    "android: speed up native CMake and Gradle builds"
   ]
 }
