@@ -29,6 +29,15 @@ internal fun unmeteredNetwork(context: Context): Boolean? {
 private fun unmetered(capabilities: NetworkCapabilities) = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
     capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)
 
+/** Where a model may be fetched from, checked at every redirect: Hugging Face, and GitHub's release downloads for
+ * Cohere Nano. */
+internal fun modelSource(url: URL): Boolean {
+    val host = url.host.lowercase(java.util.Locale.ROOT)
+    return url.protocol == "https" && url.userInfo == null && url.port in listOf(-1, 443) &&
+        (host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co" ||
+            host == "github.com" || host == "release-assets.githubusercontent.com")
+}
+
 /** A Wi-Fi-first download waits on a network that charges for data, unless the person chose mobile data for it. With
  * no network at all it goes ahead and fails as before, saying there's no connection. */
 internal fun waitsForWifi(mobileDataChosen: Boolean, unmetered: Boolean?) = !mobileDataChosen && unmetered == false
@@ -42,7 +51,7 @@ internal interface OfflineScreen
  * phone, when Hex is opened). The keyboard never calls it. A wifiFirst download (both models, whoever asked) waits for
  * an unmetered network ([State.WaitingForWifi]) unless the person chooses mobile data. */
 internal class ModelStore private constructor(private val name: String, private val size: Long, private val hash: String,
-                                              private val url: String, private val extension: String,
+                                              internal val url: String, private val extension: String,
                                               internal val wifiFirst: Boolean = false) {
     companion object {
         /** Whisper small, the default speech model. */
@@ -305,9 +314,7 @@ internal class ModelStore private constructor(private val name: String, private 
     private fun open(from: Long): HttpsURLConnection? {
         var target = URL(url)
         repeat(6) {
-            val host = target.host.lowercase(java.util.Locale.ROOT)
-            if (target.protocol != "https" || target.userInfo != null || target.port !in listOf(-1, 443) ||
-                !(host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")) throw Failure(Problem.Server)
+            if (!modelSource(target)) throw Failure(Problem.Server)
             val http = target.openConnection() as HttpsURLConnection
             try {
                 http.instanceFollowRedirects = false

@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.URL
 
 class CohereNanoTest {
     private fun options(spoken: DictationLanguage = English, cohere: Boolean = true, fastEnglish: Boolean = true,
@@ -52,5 +53,12 @@ class CohereNanoTest {
         assertFalse(hasV82("$all\nFeatures\t: fp asimd crc32\n"))
         assertFalse(hasV82("processor\t: 0\n"))
         assertFalse(hasV82(null))
+    }
+    @Test fun everyModelAddressIsOneTheDownloaderOpens() {
+        for (model in listOf(ModelStore.small, ModelStore.english, ModelStore.cohere))
+            assertTrue(model.url, modelSource(URL(model.url)))
+        assertTrue(modelSource(URL("https://release-assets.githubusercontent.com/asset")))
+        assertFalse(modelSource(URL("http://github.com/model")))
+        assertFalse(modelSource(URL("https://example.com/model")))
     }
 }
