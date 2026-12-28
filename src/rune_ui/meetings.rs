@@ -10,13 +10,16 @@
 //! `meeting::day_label`, `meeting::clock`, and the coalesced transcript) and
 //! sends [`MeetingRequest`]s back. Scenes feed [`MeetingsPane::fixture`].
 
+use std::time::{Duration, Instant};
+
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Loader, Menu as KitMenu, MenuItem, Placement, TextInput,
 };
 
 use super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, button, card, page, pulsing_dot, segmented_tx,
+    ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, button, card, page, pulsing_dot,
+    segmented_tx,
 };
 use super::list_detail::{self as ld, Item};
 use super::lists::{Tone, dismissible_error_panel, error_panel, status_pill};
@@ -30,12 +33,14 @@ mod again;
 pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
+mod header;
 pub(in crate::rune_ui) mod radar_terms;
 mod selection;
 mod setup;
 mod tags;
 
 use detail::*;
+pub(in crate::rune_ui) use header::{handle_escape, header_back, header_title};
 
 pub(super) static MORE_ICON: rune::Icon = rune::Icon {
     name: "hex-more",
@@ -303,8 +308,9 @@ pub(super) struct MeetingsPane {
     pub(super) again: Option<again::Pending>,
     /// The last transcript edit that failed.
     pub(super) edit_error: Option<String>,
-    /// What was last copied, for the button's "Copied".
-    copied: Option<(String, String)>,
+    /// What was last copied (meeting, what) and when, for the button's
+    /// "Copied" during [`COPIED_FEEDBACK`].
+    copied: Option<(String, String, Instant)>,
     pub(super) start_pending: bool,
     pub(super) stop_pending: bool,
     pub(in crate::rune_ui) radar_terms: radar_terms::RadarTermsDraft,
@@ -477,9 +483,55 @@ fn trash(ui: &mut Ui, id: String) {
     }
 }
 
+/// How long a copy button shows "Copied" before it reads Copy again, as
+/// the meeting capsule's do.
+const COPIED_FEEDBACK: Duration = Duration::from_millis(1_500);
+
 fn copy(ui: &mut Ui, tx: &mut Tx, id: String, what: impl Into<String>, text: String) {
     tx.copy(text);
-    ui.meetings.copied = Some((id, what.into()));
+    ui.meetings.copied = Some((id, what.into(), Instant::now()));
+    tx.wake_after(COPIED_FEEDBACK);
+}
+
+impl MeetingsPane {
+    /// Whether `what` of meeting `id` was just copied.
+    fn copied(&self, id: &str, what: &str) -> bool {
+        self.copied
+            .as_ref()
+            .is_some_and(|(copied, copied_what, _)| copied == id && copied_what == what)
+    }
+
+    /// Ends "Copied" once it has shown for [`COPIED_FEEDBACK`]: true when it
+    /// ended, else how long until it does.
+    fn expire_copied(&mut self, now: Instant) -> Result<bool, Duration> {
+        let Some((_, _, at)) = self.copied else {
+            return Ok(false);
+        };
+        let due = at + COPIED_FEEDBACK;
+        if due <= now {
+            self.copied = None;
+            Ok(true)
+        } else {
+            Err(due - now)
+        }
+    }
+}
+
+/// The pane's frame work: the audio file dialog's answer and the end of a
+/// copy button's "Copied". True when either changed what the pane shows.
+pub(super) fn poll(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
+    poll_import(ui) | poll_copied(ui, now, tx)
+}
+
+/// Ends a copy button's "Copied" on time; true when that changed what shows.
+fn poll_copied(ui: &mut Ui, now: Instant, tx: &mut Tx) -> bool {
+    match ui.meetings.expire_copied(now) {
+        Ok(changed) => changed,
+        Err(wait) => {
+            tx.wake_after(wait);
+            false
+        }
+    }
 }
 
 /// The detail's status as a soft pill, while it is one worth showing; a
@@ -526,22 +578,33 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             super::settings_body(p, "meetings-locked-scroll", content),
         );
     }
-    let action = recording_action(ui, p);
     if ui.meetings.view == View::Settings {
         let content =
             page(p, "content").children(super::platform_settings::meetings_settings(ui, p, layer));
-        return (
-            vec![action],
-            super::settings_body(p, "settings-scroll", content),
-        );
+        let actions = if p.refined {
+            settings_action(ui, p).into_iter().collect()
+        } else {
+            vec![recording_action(ui, p)]
+        };
+        return (actions, super::settings_body(p, "settings-scroll", content));
     }
+    let action = recording_action(ui, p);
     recordings(ui, p, layer, action)
 }
 
+/// Under refined navigation the settings subpage keeps only an active
+/// recording's elapsed time in the header; idle Start and Import actions
+/// stay on Recordings.
+fn settings_action(ui: &Ui, p: Paint) -> Option<El> {
+    let active = ui.meetings.active();
+    (active.is_some() || ui.meetings.stop_pending).then(|| elapsed_group(p, active))
+}
+
 /// The header's `Recordings | Settings` switch, beside the title so it stays
-/// put whichever view shows; none while the opt-in card does.
+/// put whichever view shows; none while the opt-in card does, and none under
+/// refined navigation, where Recordings drills into Settings.
 pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
-    if !available(ui) {
+    if p.refined || !available(ui) {
         return None;
     }
     let views = [tr("Recordings"), tr("Settings")];
@@ -552,6 +615,7 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
     Some(segmented_tx(
         p,
         "meetings-view",
+        tr("View"),
         &views,
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
@@ -579,13 +643,23 @@ pub(super) fn select_view(ui: &mut Ui, view: View, tx: &mut Tx) {
 }
 
 fn search(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    let field = TextInput::new(&ui.meetings.search)
-        .placeholder(tr("Search meetings"))
-        .width(None)
-        .leading_icon(p.k.glyph.search)
-        .on_edit(|ui: &mut Ui| &mut ui.meetings.search)
-        .build(p.k)
-        .key("meetings-search");
+    let field = if p.refined {
+        super::controls::search::FilledSearch::new(
+            "meetings-search",
+            &ui.meetings.search,
+            tr("Search meetings"),
+            |ui| &mut ui.meetings.search,
+        )
+        .build(p)
+    } else {
+        TextInput::new(&ui.meetings.search)
+            .placeholder(tr("Search meetings"))
+            .width(None)
+            .leading_icon(p.k.glyph.search)
+            .on_edit(|ui: &mut Ui| &mut ui.meetings.search)
+            .build(p.k)
+            .key("meetings-search")
+    };
     // Labs › Meeting tags: the tag filter sits beside search.
     match tags::filter(ui, p, layer) {
         Some(filter) => row()
@@ -617,19 +691,7 @@ fn recording_action(ui: &Ui, p: Paint) -> El {
             .key("stop-meeting-control")
             .gap(12.0)
             .center_y()
-            .child(
-                row()
-                    .key("elapsed-group")
-                    .gap(6.0)
-                    .center_y()
-                    .child(pulsing_dot(p.danger()))
-                    .children(active.map(|meeting| {
-                        text(crate::meeting::format_duration(meeting.duration_ms))
-                            .key("elapsed")
-                            .font(p.clock())
-                            .color(p.muted())
-                    })),
-            )
+            .child(elapsed_group(p, active))
             .children(mute_control(p))
             .child(button(
                 p,
@@ -663,6 +725,31 @@ fn recording_action(ui: &Ui, p: Paint) -> El {
             .child(action);
     }
     action
+}
+
+/// The active recording's pulsing dot and optional elapsed time.
+fn elapsed_group(p: Paint, active: Option<&Meeting>) -> El {
+    row()
+        .key("elapsed-group")
+        .gap(6.0)
+        .center_y()
+        .child(pulsing_dot(p.danger()))
+        .children(active.map(|meeting| {
+            text(crate::meeting::format_duration(meeting.duration_ms))
+                .key("elapsed")
+                .font(p.clock())
+                .color(p.muted())
+        }))
+}
+
+/// The refined Recordings header's trailing Settings button.
+fn settings_button(p: Paint) -> El {
+    Button::new(tr("Settings"))
+        .variant(ButtonVariant::Neutral)
+        .icon(&rune_theme_opencode::icons::SETTINGS_GEAR)
+        .on_press(|ui: &mut Ui, tx: &mut Tx| select_view(ui, View::Settings, tx))
+        .build_push(p.k)
+        .key("meetings-settings-btn")
 }
 
 /// Labs › Mute the microphone while recording: the recording's own
@@ -715,7 +802,7 @@ fn choose_import(ui: &mut Ui) {
 
 /// The audio file dialog's answer: a chosen file is imported where meetings
 /// are carried out. True when the answer changed what the pane shows.
-pub(super) fn poll_import(ui: &mut Ui) -> bool {
+fn poll_import(ui: &mut Ui) -> bool {
     let Some(choice) = ui.meetings.import_chooser.as_ref().and_then(Pending::poll) else {
         return false;
     };
@@ -836,10 +923,7 @@ fn platform_icon(meeting: &Meeting) -> &'static rune::Icon {
 /// Copy transcript as an icon: a completed row's hover action, or the
 /// card's.
 fn copy_action(p: Paint, pane: &MeetingsPane, meeting: &Meeting, what: &'static str) -> El {
-    let copied = pane
-        .copied
-        .as_ref()
-        .is_some_and(|(id, copied)| id == &meeting.id && copied == what);
+    let copied = pane.copied(&meeting.id, what);
     let glyph = if copied {
         p.k.glyph.check_small
     } else {
@@ -980,12 +1064,16 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
     };
     // An empty pane's own Start recording is the one main action.
     let idle = pane.active().is_none() && !pane.start_pending && !pane.stop_pending;
+    let mut actions = if empty && idle {
+        Vec::new()
+    } else {
+        vec![action]
+    };
+    if p.refined {
+        actions.push(settings_button(p));
+    }
     (
-        if empty && idle {
-            Vec::new()
-        } else {
-            vec![action]
-        },
+        actions,
         col()
             .key("meetings-pane")
             .grow(1.0)
@@ -1123,11 +1211,7 @@ fn copy_actions(
     meeting: &Meeting,
     labels: [Option<&'static str>; 2],
 ) -> [El; 2] {
-    let copied = |what: &str| {
-        pane.copied
-            .as_ref()
-            .is_some_and(|(id, copied)| id == &meeting.id && copied == what)
-    };
+    let copied = |what: &str| pane.copied(&meeting.id, what);
     let quiet =
         |key: &'static str, what: &'static str, glyph, label: Option<&'static str>, name| {
             let done = copied(what);
@@ -1196,6 +1280,58 @@ fn day_label(day: &str) -> &str {
         "Yesterday" => tr("Yesterday"),
         other => other,
     }
+}
+
+#[cfg(test)]
+mod copied_tests {
+    use super::*;
+
+    /// "Copied" used to stay until another meeting was copied (#4272); it
+    /// now reads Copy again after the feedback, as the capsule's does.
+    #[test]
+    fn copied_ends_after_its_feedback() {
+        let mut pane = MeetingsPane::fixture();
+        let start = Instant::now();
+        pane.copied = Some(("a".into(), "all".into(), start));
+        assert!(pane.copied("a", "all"));
+        assert!(!pane.copied("a", "notes"));
+        assert!(!pane.copied("b", "all"));
+        assert_eq!(
+            pane.expire_copied(start + COPIED_FEEDBACK / 2),
+            Err(COPIED_FEEDBACK / 2)
+        );
+        assert!(pane.copied("a", "all"));
+        assert_eq!(pane.expire_copied(start + COPIED_FEEDBACK), Ok(true));
+        assert!(!pane.copied("a", "all"));
+        assert_eq!(pane.expire_copied(start + COPIED_FEEDBACK), Ok(false));
+    }
+}
+
+/// Linux and Windows: the listing and a chosen transcript folder, from the
+/// meetings the window keeps itself.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn local_meetings(ui: &mut Ui) -> bool {
+    let mut changed = false;
+    if ui.pane == super::Pane::Meetings
+        && available(ui)
+        && let Some(listed) = ui.meetings.local.meetings()
+    {
+        ui.meetings.adopt(listed);
+        changed = true;
+    }
+    match ui.meetings.local.chosen_folder() {
+        Some(Ok(folder)) => {
+            ui.platform.meeting_folder_error = None;
+            ui.update(|settings| settings.meetings.output_folder = Some(folder));
+            changed = true;
+        }
+        Some(Err(error)) => {
+            ui.platform.meeting_folder_error = Some(error);
+            changed = true;
+        }
+        None => {}
+    }
+    changed
 }
 
 #[cfg(all(test, not(target_os = "macos")))]

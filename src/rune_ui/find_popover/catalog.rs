@@ -74,9 +74,10 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     modes(ui, &mut c);
     meetings(ui, &mut c);
     #[cfg(hex_capture)]
-    annotate(ui, &mut c);
-    #[cfg(all(target_os = "macos", hex_capture))]
-    screenshots(ui, &mut c);
+    {
+        annotate(ui, &mut c);
+        capture(ui, &mut c);
+    }
     if Pane::VoiceFilter.shown(ui) {
         let key = if ui.platform.caps.hex_microphone {
             "hex-mic-driver"
@@ -95,6 +96,10 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
                 Pane::History => "dictations transcripts past previous",
                 Pane::Meetings => "calls recordings transcripts notes",
                 Pane::Modes => "apps prompts",
+                #[cfg(hex_capture)]
+                Pane::Annotate => "annotate scrawl draw narrate screen",
+                #[cfg(hex_capture)]
+                Pane::Capture => "capture screenshots recordings screen video",
                 _ => "",
             },
         );
@@ -124,23 +129,6 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         }
     }
     c.all.extend(labs::search_entries(ui).map(Entry::from));
-    // With the dev pane off, the shortcuts lead to its Lab switch.
-    #[cfg(all(target_os = "macos", hex_capture))]
-    if crate::dev_build::is_dev_build()
-        && !ui.settings.labs.screenshots
-        && let Some(entry) = c
-            .all
-            .iter_mut()
-            .find(|entry| entry.link == Link::Lab(labs::Lab::Feature(Feature::Screenshots)))
-    {
-        entry.about = format!(
-            "{} open capture toolbar capture area region selection {} {}",
-            entry.about,
-            tr("Open capture toolbar"),
-            tr("Capture area")
-        )
-        .into();
-    }
     c.all
 }
 
@@ -188,6 +176,18 @@ fn general(ui: &Ui, c: &mut Catalog) {
             tr_both("Dictate without processing"),
         )
         .keywords("shortcut hotkey keybind command raw plain");
+        if Feature::ModelSwitchShortcut.on(&ui.settings) {
+            c.add(
+                g,
+                "model-switch-command",
+                commands,
+                tr_both("Model switch shortcut"),
+            )
+            .keywords("shortcut hotkey keybind command speech model swap");
+            c.add(g, "model-switch-other", None, tr_both("Other model"))
+                .about(tr("The model and language the shortcut switches to"))
+                .keywords("other model language switch swap");
+        }
         #[cfg(hex_capture)]
         if ui.platform.scrawl.is_some() && ui.settings.capture.enabled {
             c.add(g, "annotate", commands, tr_both("Annotate"))
@@ -279,7 +279,13 @@ fn general(ui: &Ui, c: &mut Catalog) {
             .keywords("auto detect spoken languages limit");
     }
     c.add(g, "transcription", None, tr_both("Speech model"))
-        .keywords("model whisper parakeet transcription engine download");
+        .keywords("model whisper parakeet transcription engine download remote dictation console custom api opencode opencode remote remote opencode");
+    if crate::app_settings::remote_dictation_available(&ui.settings) {
+        c.add(g, "remote-dictation-row", None, tr_both("Remote dictation"))
+            .keywords(
+                "remote dictation speech backend console custom api opencode readiness use route annotate screenshot context window image",
+            );
+    }
     c.add(
         g,
         crate::rune_ui::agent_card::Prompt::ALL[0].key(),
@@ -674,47 +680,20 @@ fn meetings(ui: &Ui, c: &mut Catalog) {
 /// Annotate's settings, or its setup screen's while Annotate is off.
 #[cfg(hex_capture)]
 fn annotate(ui: &Ui, c: &mut Catalog) {
-    if !Pane::Annotate.shown(ui)
-        || crate::policy::Policy::current().locks(crate::policy::Lock::Annotate)
-    {
+    if !Pane::Annotate.shown(ui) {
         return;
     }
-    let on = ui.settings.capture.enabled;
     let a = Pane::Annotate;
-    c.off = if on {
-        None
-    } else if scrawl::setup_shown(ui) {
-        Some(Off {
-            note: tr("Annotate is off"),
-            turn_on: "capture-turn-on",
-            setup_row: |key| (key == "capture-shortcut").then_some("capture-shortcut"),
-        })
-    } else {
-        // Labs › Screenshots keeps Annotate's settings while it is off: its
-        // switch turns it on.
-        Some(Off {
-            note: tr("Annotate is off"),
-            turn_on: "capture-enabled",
-            setup_row: |_| None,
-        })
-    };
-    c.add(a, "capture-enabled", None, tr_both("Annotate"))
-        .about(tr("Record your screen, draw on it, and talk over it"))
-        .keywords("turn on enable annotate screen recording draw capture");
-    if ui.records_shortcuts() {
-        c.add(a, "capture-shortcut", None, tr_both("Shortcut"))
-            .about(tr("Hold while recording to draw"))
-            .keywords("annotate hotkey keybind capture");
-    } else if on {
-        // Without a shortcuts portal, the command to bind in the desktop.
-        c.add(a, "capture-command", None, tr_both("Annotate"))
-            .about(tr("Start and stop an annotation"))
-            .keywords("annotate shortcut hotkey keybind command desktop");
-    }
-    // macOS asks for Screen Recording while Annotate is on and can't see
-    // the screen.
+    let on = ui.settings.capture.enabled;
+    let setup = crate::rune_ui::capture::annotate_setup_shown(ui);
+    c.off = setup.then(|| Off {
+        note: tr("Annotate is off"),
+        turn_on: "capture-turn-on",
+        setup_row: |key| (key == "capture-shortcut").then_some("capture-shortcut"),
+    });
+
+    #[cfg(target_os = "macos")]
     if on
-        && cfg!(target_os = "macos")
         && ui
             .platform
             .scrawl
@@ -724,38 +703,48 @@ fn annotate(ui: &Ui, c: &mut Catalog) {
         c.add(a, "screen-recording", None, tr_both("Screen Recording"))
             .keywords("permission screen capture privacy allow");
     }
-    let after = Some(tr("After an annotation"));
-    c.add(a, "auto-send", after, tr_both("Auto-send rules"))
-        .about(tr("Send matching annotations automatically"))
-        .keywords("send rules automatic agent route");
-    c.add(a, "capture-retention", after, tr_both("Keep"))
-        .about(tr("Retention"))
-        .keywords("retention delete days trash how long annotations");
-    c.add(a, "capture-folder", after, tr_both("Folder"))
-        .keywords("folder directory location save annotations");
-    #[cfg(target_os = "macos")]
-    {
-        let recording = Some(tr("Recording"));
-        c.add(a, "capture-transcriber", recording, tr_both("Transcriber"))
-            .about(tr("Dictation model"))
-            .keywords("speech model apple transcription");
-        c.add(
-            a,
-            "capture-show-in-recordings",
-            recording,
-            tr_both("Show Hex in screen recordings"),
-        )
-        .about(tr("Include the capsule, ink, and HUD"))
-        .keywords("screen recording capsule ink hud visible");
-        if Feature::AnnotateReplay.on_this_os() && Feature::AnnotateReplay.on(&ui.settings) {
+    c.add(a, "capture-enabled", None, tr_both("Annotate"))
+        .about(tr("Record your screen, draw on it, and talk over it"))
+        .keywords("turn on enable annotate screen recording draw capture");
+    if ui.records_shortcuts() {
+        c.add(a, "capture-shortcut", None, tr_both("Shortcut"))
+            .about(tr("Hold while recording to draw"))
+            .keywords("annotate hotkey keybind capture");
+    } else if on {
+        c.add(a, "capture-command", None, tr_both("Annotate"))
+            .about(tr("Start and stop an annotation"))
+            .keywords("annotate shortcut hotkey keybind command desktop");
+    }
+    if on || setup {
+        let annotations = Some(tr("Annotations"));
+        c.add(a, "auto-send", annotations, tr_both("Auto-send rules"))
+            .about(tr("Send matching annotations automatically"))
+            .keywords("send rules automatic agent route");
+        c.add(a, "capture-retention", annotations, tr_both("Keep"))
+            .about(tr("Retention"))
+            .keywords("retention delete days trash how long annotations");
+        c.add(a, "capture-folder", annotations, tr_both("Folder"))
+            .keywords("folder directory location save annotations");
+        #[cfg(target_os = "macos")]
+        {
             c.add(
                 a,
-                "capture-replay-shortcut",
-                recording,
-                tr_both("Replay last 15 s"),
+                "capture-transcriber",
+                annotations,
+                tr_both("Transcriber"),
             )
-            .about(tr("Press to save. Hold to narrate."))
-            .keywords("replay buffer hotkey keybind seconds");
+            .about(tr("Dictation model"))
+            .keywords("speech model apple transcription");
+            if !Pane::Capture.shown(ui) {
+                c.add(
+                    a,
+                    "capture-show-in-recordings",
+                    annotations,
+                    tr_both("Show Hex in screen recordings"),
+                )
+                .about(tr("Include the capsule, ink, and HUD"))
+                .keywords("screen recording capsule ink hud visible");
+            }
         }
     }
     if on && ui.settings.labs.annotate_agent_install {
@@ -767,305 +756,422 @@ fn annotate(ui: &Ui, c: &mut Catalog) {
             tr_both("Install with the skills CLI"),
         )
         .keywords("agent skill install hex-annotate");
+        #[cfg(target_os = "macos")]
         c.add(a, "agents-cli", agents, tr_both("Command-line tool"))
             .keywords("cli terminal command path");
     }
     c.off = None;
 }
 
-/// Dev's Screenshots pane (Capture › Screenshots): its grouped rows.
-#[cfg(all(target_os = "macos", hex_capture))]
-fn screenshots(ui: &Ui, c: &mut Catalog) {
-    if !Pane::Screenshots.shown(ui) {
+/// Capture's settings: screenshots, recording, and their shortcuts.
+#[cfg(hex_capture)]
+fn capture(ui: &Ui, c: &mut Catalog) {
+    if !Pane::Capture.shown(ui) {
         return;
     }
-    let pane = Pane::Screenshots;
+    c.off = None;
+    let pane = Pane::Capture;
+    #[cfg(target_os = "macos")]
+    let s = &ui.settings.screenshots;
+    let rec_on = ui.settings.screen_recording_on();
     let shortcuts = Some(tr("Shortcuts"));
-    c.add(
-        pane,
-        "screenshot-shortcut",
-        shortcuts,
-        tr_both("Open capture toolbar"),
-    )
-    .keywords("screenshot capture hotkey keybind screen");
-    c.add(
-        pane,
-        "screenshot-area-shortcut",
-        shortcuts,
-        tr_both("Capture area"),
-    )
-    .keywords("region selection partial screenshot hotkey keybind");
-    c.add(
-        pane,
-        "screenshot-window-shortcut",
-        shortcuts,
-        tr_both("Capture window"),
-    )
-    .keywords("window screenshot hotkey keybind");
-    c.add(
-        pane,
-        "screenshot-screen-shortcut",
-        shortcuts,
-        tr_both("Capture full screen"),
-    )
-    .keywords("display screenshot monitor hotkey keybind");
-    c.add(
-        pane,
-        "screenshot-history-shortcut",
-        shortcuts,
-        tr_both("Show screenshot history"),
-    )
-    .keywords("archive overlay hotkey keybind");
-    c.add(
-        pane,
-        "screenshot-text-shortcut",
-        shortcuts,
-        tr_both("Copy text"),
-    )
-    .keywords("ocr copy text select area screen hotkey keybind");
-    let capture = Some(tr("Capture"));
-    c.add(pane, "screenshot-timer", capture, tr_both("Timer delay"))
-        .about(tr("Optional in the capture picker; Off hides the button"))
-        .keywords("timer countdown delay seconds capture picker");
-    c.add(
-        pane,
-        "screenshot-freeze-screen",
-        capture,
-        tr_both("Freeze screen"),
-    )
-    .keywords("freeze pause still display");
-    c.add(
-        pane,
-        "screenshot-toolbar",
-        capture,
-        tr_both("Toolbar position"),
-    )
-    .keywords("picker top bottom center hide");
-    c.add(
-        pane,
-        "screenshot-cursor-info",
-        capture,
-        tr_both("Show cursor coordinates and selection size"),
-    )
-    .keywords("pointer dimensions width height");
-    c.add(
-        pane,
-        "screenshot-hide-desktop-icons",
-        capture,
-        tr_both("Hide desktop icons"),
-    )
-    .keywords("finder wallpaper");
-    let after = Some(tr("After capture"));
-    let copy_only = ui.settings.screenshots.copy_only;
-    let copy = c.add(pane, "screenshot-copy-only", after, tr_both("Copy only"));
-    if copy_only {
-        copy.about(tr("No file, History, or card"));
-    } else {
-        let s = &ui.settings.screenshots;
-        c.add(pane, "screenshot-save-file", after, tr_both("Save file"))
-            .keywords("screenshot export folder");
-        c.add(pane, "screenshot-copy-file", after, tr_both("Copy file"))
-            .keywords("clipboard paste screenshot image");
+
+    #[cfg(target_os = "macos")]
+    if crate::capture_host::screen_access_watched() != crate::capture_host::ScreenAccess::Allowed {
         c.add(
             pane,
-            "screenshot-quick-access",
-            after,
-            tr_both("Show quick access"),
+            "capture-screen-recording",
+            None,
+            tr_both("Screen Recording"),
         )
-        .keywords("thumbnail card preview screenshot");
+        .keywords("permission screen capture privacy allow");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
         c.add(
             pane,
-            "screenshot-destination",
-            after,
-            tr_both("Open automatically"),
+            "screenshot-shortcut",
+            shortcuts,
+            tr_both("Open capture toolbar"),
         )
-        .keywords("screenshot destination pin markup editor");
-        if s.save_file {
-            c.add(pane, "screenshot-folder", after, tr_both("Saves to"))
+        .keywords("screenshot capture hotkey keybind screen");
+        c.add(
+            pane,
+            "screenshot-area-shortcut",
+            shortcuts,
+            tr_both("Capture area"),
+        )
+        .keywords("region selection partial screenshot hotkey keybind");
+        c.add(
+            pane,
+            "screenshot-window-shortcut",
+            shortcuts,
+            tr_both("Capture window"),
+        )
+        .keywords("window screenshot hotkey keybind");
+        c.add(
+            pane,
+            "screenshot-screen-shortcut",
+            shortcuts,
+            tr_both("Capture full screen"),
+        )
+        .keywords("display screenshot monitor hotkey keybind");
+        c.add(
+            pane,
+            "screenshot-history-shortcut",
+            shortcuts,
+            tr_both("Show screenshot history"),
+        )
+        .keywords("archive overlay hotkey keybind");
+        c.add(
+            pane,
+            "screenshot-text-shortcut",
+            shortcuts,
+            tr_both("Copy text"),
+        )
+        .about(tr("Select an area to copy its text"))
+        .keywords("ocr copy text select area screen hotkey keybind");
+        c.add(
+            pane,
+            "macos-screenshot-shortcuts",
+            shortcuts,
+            tr_both("Use macOS screenshot shortcuts"),
+        )
+        .keywords("system shortcuts macos replace restore");
+    }
+    if rec_on && ui.records_shortcuts() {
+        c.add(
+            pane,
+            "screenshot-record-shortcut",
+            shortcuts,
+            tr_both("Record screen"),
+        )
+        .keywords("recording screen movie video hotkey keybind");
+    }
+    #[cfg(target_os = "macos")]
+    if ui.settings.capture.enabled
+        && Feature::AnnotateReplay.on_this_os()
+        && Feature::AnnotateReplay.on(&ui.settings)
+    {
+        c.add(
+            pane,
+            "capture-replay-shortcut",
+            shortcuts,
+            tr_both("Replay last 15 s"),
+        )
+        .about(tr("Press to save. Hold to narrate."))
+        .keywords("replay buffer hotkey keybind seconds");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let section = Some(tr("Screenshots"));
+        c.add(pane, "screenshot-format", section, tr_both("Format"))
+            .about("PNG, JPEG")
+            .keywords("png jpeg jpg file type");
+        if s.format == crate::app_settings::ScreenshotFormat::Jpeg {
+            c.add(pane, "screenshot-jpeg-quality", section, tr_both("Quality"))
+                .about("JPEG")
+                .keywords("jpeg compression quality slider");
+        }
+        c.add(pane, "screenshot-timer", section, tr_both("Timer delay"))
+            .about(tr("Optional in the capture picker; Off hides the button"))
+            .keywords("timer countdown delay seconds capture picker");
+        c.add(
+            pane,
+            "screenshot-freeze-screen",
+            section,
+            tr_both("Freeze screen"),
+        )
+        .keywords("freeze pause still display");
+        c.add(
+            pane,
+            "screenshot-toolbar",
+            section,
+            tr_both("Toolbar position"),
+        )
+        .keywords("picker top bottom center hide");
+        c.add(
+            pane,
+            "screenshot-cursor-info",
+            section,
+            tr_both("Show cursor coordinates and selection size"),
+        )
+        .keywords("pointer dimensions width height");
+        c.add(
+            pane,
+            "screenshot-hide-desktop-icons",
+            section,
+            tr_both("Hide desktop icons"),
+        )
+        .keywords("finder wallpaper");
+        c.add(
+            pane,
+            "screenshot-window-background",
+            section,
+            tr_both("Background"),
+        )
+        .keywords("wallpaper transparent window background");
+        c.add(
+            pane,
+            "screenshot-window-padding",
+            section,
+            tr_both("Padding"),
+        )
+        .keywords("space margin around window padding");
+        c.add(
+            pane,
+            "screenshot-window-shadow",
+            section,
+            tr_both("Window shadow"),
+        )
+        .keywords("shadow drop window");
+    }
+
+    if rec_on {
+        let section = Some(tr("Screen recording"));
+        c.add(
+            pane,
+            "screen-recording-action",
+            section,
+            tr_both("Record now"),
+        )
+        .keywords("record screen movie video start stop");
+        c.add(pane, "record-microphone", section, tr_both("Microphone"))
+            .about(tr(
+                "If audio can’t be added to the video, Hex saves it as a separate WAV file",
+            ))
+            .keywords("mic input audio sound");
+        #[cfg(target_os = "macos")]
+        if ui.platform.caps.recording_options {
+            c.add(
+                pane,
+                "record-system-audio",
+                section,
+                tr_both("Record computer audio"),
+            )
+            .keywords("system audio sound computer");
+            if s.record_system_audio && !ui.platform.system_audio {
+                c.add(
+                    pane,
+                    "record-audio-permission",
+                    section,
+                    tr_both("Screen & System Audio Recording"),
+                )
+                .keywords("permission system audio privacy allow");
+            }
+            c.add(pane, "max-resolution", section, tr_both("Max resolution"))
+                .keywords("resolution size 720p 1080p 1440p");
+            c.add(pane, "frame-rate", section, tr_both("Frame rate"))
+                .keywords("recording fps 30 60 frames");
+            c.add(pane, "codec", section, tr_both("Codec"))
+                .keywords("recording h.264 hevc avc1 codec");
+            c.add(pane, "quality", section, tr_both("Quality"))
+                .keywords("recording quality high medium low");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let section = Some(tr("After capture"));
+        let mac_rec = rec_on && ui.platform.caps.recording_options;
+        c.add(
+            pane,
+            "matrix-quick-access",
+            section,
+            tr_both("Show quick-access card"),
+        )
+        .keywords("quick access thumbnail card preview screenshot recording");
+        c.add(pane, "matrix-markup", section, tr_both("Open Markup"))
+            .keywords("screenshot destination markup annotate");
+        if mac_rec {
+            c.add(pane, "matrix-editor", section, tr_both("Open video editor"))
+                .keywords("recording destination editor open");
+        }
+        c.add(pane, "matrix-pin", section, tr_both("Pin to the screen"))
+            .keywords("screenshot destination pin screen");
+        c.add(pane, "matrix-copy", section, tr_both("Copy file"))
+            .keywords("clipboard paste screenshot recording image");
+        c.add(pane, "matrix-save", section, tr_both("Save file"))
+            .keywords("screenshot recording export folder");
+        c.add(pane, "matrix-1x", section, tr_both("Scale Retina to 1x"))
+            .about(tr("Quarter the pixels on Retina displays"))
+            .keywords("retina resolution pixels scale quarter");
+        let show_folder = (!s.copy_only && s.save_file) || (rec_on && s.record_save_file);
+        if show_folder {
+            c.add(pane, "screenshot-folder", section, tr_both("Saves to"))
                 .keywords("folder destination directory location");
         }
-        if s.quick_access {
-            let quick = Some(tr("Quick access"));
+        if (!s.copy_only && s.quick_access) || (mac_rec && s.record_quick_access) {
             c.add(
                 pane,
                 "screenshot-corner",
-                quick,
+                section,
                 tr_both("Quick access corner"),
             )
             .keywords("screenshot thumbnail stack left right bottom top");
             c.add(
                 pane,
+                "screenshot-stack-order",
+                section,
+                tr_both("Stack order"),
+            )
+            .keywords("screenshot thumbnail stack newest oldest order top bottom");
+            c.add(
+                pane,
                 "screenshot-auto-close",
-                quick,
+                section,
                 tr_both("Auto-close screenshot cards"),
             )
-            .keywords("dismiss close thumbnail auto close");
+            .keywords("dismiss close thumbnail auto close quick access");
             c.add(
                 pane,
                 "screenshot-confirm-delete",
-                quick,
+                section,
                 tr_both("Confirm before deleting"),
             )
             .keywords("trash delete confirmation quick access");
         }
-        let history = Some(tr("Capture history"));
         c.add(
             pane,
             "screenshot-history-enabled",
-            history,
+            section,
             tr_both("Keep capture history"),
         )
         .about(tr("Keep screenshot history"))
         .keywords(
-            "keep screenshot history recordings local private archive retention days clear delete remove",
+            "keep capture history keep screenshot history recordings local private archive retention days clear delete remove",
         );
         if s.history_enabled {
             c.add(
                 pane,
                 "screenshot-history-days",
-                history,
+                section,
                 tr_both("Keep for"),
             )
             .keywords("screenshot retention expiry days");
         }
+        c.add(
+            pane,
+            "capture-show-in-recordings",
+            section,
+            tr_both("Show Hex in screen recordings"),
+        )
+        .about(tr("Include the capsule, ink, and HUD"))
+        .keywords("screen recording capsule ink hud visible");
     }
-    let image = Some(tr("Image"));
-    c.add(
-        pane,
-        "screenshot-image-1x",
-        image,
-        tr_both("Scale Retina to 1x"),
-    )
-    .keywords("retina resolution pixels scale");
-    c.add(pane, "screenshot-format", image, tr_both("Format"))
-        .about("PNG, JPEG")
-        .keywords("png jpeg jpg file type");
-    if ui.settings.screenshots.format == crate::app_settings::ScreenshotFormat::Jpeg {
-        c.add(pane, "screenshot-jpeg-quality", image, tr_both("Quality"))
-            .about("JPEG")
-            .keywords("jpeg compression quality slider");
+    #[cfg(not(target_os = "macos"))]
+    if rec_on {
+        let section = Some(tr("After capture"));
+        c.add(pane, "matrix-copy", section, tr_both("Copy file"))
+            .keywords("clipboard paste recording image");
+        c.add(pane, "matrix-save", section, tr_both("Save file"))
+            .keywords("recording export folder");
+        c.add(pane, "record-folder", section, tr_both("Saves to"))
+            .keywords("folder destination directory location");
     }
-    let window = Some(tr("Window screenshots"));
-    c.add(
-        pane,
-        "screenshot-window-background",
-        window,
-        tr_both("Background"),
-    )
-    .keywords("wallpaper transparent window background");
-    c.add(
-        pane,
-        "screenshot-window-padding",
-        window,
-        tr_both("Padding"),
-    )
-    .keywords("space margin around window padding");
-    c.add(
-        pane,
-        "screenshot-window-shadow",
-        window,
-        tr_both("Window shadow"),
-    )
-    .keywords("shadow drop window");
 }
 
 #[cfg(all(test, target_os = "macos", hex_capture))]
 #[test]
-fn capture_search_tracks_visible_controls_and_independent_recording() {
+fn capture_search_tracks_visible_controls_on_each_pane() {
     let mut ui = crate::rune_ui::mac_fixture();
-    labs::screenshots::scene(&mut ui);
+    ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
     ui.settings.capture.enabled = false;
-    let has = |ui: &Ui, key: &'static str| {
+    let has = |ui: &Ui, pane: Pane, key: &'static str| {
         entries(ui)
             .iter()
-            .any(|entry| entry.link == Link::Setting(Pane::Screenshots, key))
+            .any(|entry| entry.link == Link::Setting(pane, key))
     };
-    assert!(has(&ui, "screenshot-window-shortcut"));
-    assert!(has(&ui, "screenshot-confirm-delete"));
-    assert!(has(&ui, "screenshot-history-enabled"));
+    // Off, the Capture lab leaves Capture's rows out of the index, and the
+    // recording-visibility row belongs to Annotate again.
+    ui.settings.labs.capture = false;
+    assert!(!has(&ui, Pane::Capture, "screenshot-window-shortcut"));
+    assert!(!has(&ui, Pane::Capture, "screenshot-history-enabled"));
+    assert!(!has(&ui, Pane::Capture, "matrix-copy"));
+    assert!(has(&ui, Pane::Annotate, "capture-turn-on"));
+    assert!(has(&ui, Pane::Annotate, "capture-shortcut"));
+    let annotate_shortcut = entries(&ui)
+        .into_iter()
+        .find(|entry| entry.link == Link::Setting(Pane::Annotate, "capture-shortcut"))
+        .expect("annotate shortcut");
+    assert_eq!(annotate_shortcut.title, tr("Shortcut"));
+
+    // Annotate owns the visibility row while Capture is hidden.
+    ui.settings.capture.enabled = true;
+    assert!(has(&ui, Pane::Annotate, "capture-show-in-recordings"));
+    assert!(!has(&ui, Pane::Capture, "capture-show-in-recordings"));
+    // On, Capture owns those rows and Annotate no longer lends its name.
+    ui.settings.labs.capture = true;
+    assert!(!has(&ui, Pane::Annotate, "capture-show-in-recordings"));
+    assert!(has(&ui, Pane::Capture, "capture-show-in-recordings"));
+    assert!(has(&ui, Pane::Capture, "screenshot-window-shortcut"));
+    assert!(has(&ui, Pane::Capture, "screenshot-confirm-delete"));
+    assert!(has(&ui, Pane::Capture, "matrix-copy"));
+    assert!(has(&ui, Pane::Capture, "screenshot-history-enabled"));
+    assert!(!has(&ui, Pane::Capture, "screenshot-history-days"));
+    ui.settings.screenshots.history_enabled = true;
+    assert!(has(&ui, Pane::Capture, "screenshot-history-days"));
     for query in ["keep capture history", "keep screenshot history"] {
         assert!(
             entries(&ui).iter().any(|entry| entry.link
-                == Link::Setting(Pane::Screenshots, "screenshot-history-enabled")
+                == Link::Setting(Pane::Capture, "screenshot-history-enabled")
                 && rank::hit(entry, query).is_some()),
             "{query}"
         );
     }
-    assert!(!has(&ui, "screenshot-history-days"));
-    ui.settings.screenshots.history_enabled = true;
-    assert!(has(&ui, "screenshot-history-days"));
     ui.settings.screenshots.copy_only = true;
-    assert!(!has(&ui, "screenshot-history-enabled"));
-    assert!(!has(&ui, "screenshot-confirm-delete"));
-    assert!(!has(&ui, "screenshot-destination"));
-    ui.settings.labs.screenshots = false;
-    assert!(!has(&ui, "screenshot-area-shortcut"));
-    for query in [
-        "open capture toolbar",
-        "capture area",
-        "keep capture history",
-        "keep screenshot history",
-    ] {
-        assert!(
-            entries(&ui).iter().any(|entry| entry.link
-                == Link::Lab(labs::Lab::Feature(Feature::Screenshots))
-                && rank::hit(entry, query).is_some()),
-            "{query}"
-        );
-    }
-    assert!(!has(&ui, "screenshot-window-shortcut"));
-    let link = Link::Lab(labs::Lab::Feature(Feature::ScreenRecording));
-    for query in [
-        "record screen",
-        "video editor",
-        "recording codec",
-        "recording shortcut",
-    ] {
-        assert!(
-            entries(&ui)
-                .iter()
-                .any(|entry| entry.link == link && rank::hit(entry, query).is_some()),
-            "{query}"
-        );
-    }
-    ui.settings.labs.screenshots = true;
+    ui.settings.screenshots.record_quick_access = false;
+    assert!(!has(&ui, Pane::Capture, "screenshot-confirm-delete"));
+    assert!(!has(&ui, Pane::Capture, "screenshot-corner"));
     let _stable = crate::dev_build::pretend_stable();
-    assert!(!has(&ui, "screenshot-shortcut"));
-    assert!(!has(&ui, "screenshot-area-shortcut"));
-    assert!(!has(&ui, "screenshot-text-shortcut"));
-    assert!(!has(&ui, "screenshot-toolbar"));
-    assert_eq!(
-        entries(&ui).iter().any(|entry| entry.link == link),
-        Feature::ScreenRecording.audience().reaches(false)
-    );
+    assert!(has(&ui, Pane::Capture, "screenshot-area-shortcut"));
+    assert!(has(&ui, Pane::Capture, "screenshot-text-shortcut"));
+    assert!(has(&ui, Pane::Capture, "screenshot-toolbar"));
 }
 
 #[cfg(all(test, hex_capture))]
 #[test]
 fn portable_recording_search_only_names_supported_controls() {
     use crate::rune_ui::accessibility_tests::runtime;
-    let link = Link::Lab(labs::Lab::Feature(Feature::ScreenRecording));
     for scene in ["linux-labs-recording", "windows-labs-recording"] {
         let mut rt = runtime(scene);
-        for enabled in [false, true] {
-            rt.state.settings.labs.screen_recording = enabled;
-            let all = entries(&rt.state);
-            let entry = all
-                .iter()
-                .find(|entry| entry.link == link)
-                .expect("recording card");
-            for query in [
-                "record screen",
-                "recording shortcut",
-                "recording folder",
-                "recording microphone",
-                "stop recording",
-            ] {
-                assert!(rank::hit(entry, query).is_some(), "{scene}: {query}");
-            }
-            for query in ["codec", "video editor", "retina"] {
-                assert!(rank::hit(entry, query).is_none(), "{scene}: {query}");
-            }
+        rt.state.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+        rt.state.settings.labs.capture = true;
+        let all = entries(&rt.state);
+        let has = |key: &'static str| {
+            all.iter()
+                .any(|entry| entry.link == Link::Setting(Pane::Capture, key))
+        };
+        let folder = if cfg!(target_os = "macos") {
+            "screenshot-folder"
+        } else {
+            "record-folder"
+        };
+        for key in [
+            "screenshot-record-shortcut",
+            "screen-recording-action",
+            "record-microphone",
+            folder,
+        ] {
+            assert!(has(key), "{scene}: {key}");
         }
+        for key in [
+            "codec",
+            "matrix-editor",
+            "max-resolution",
+            "frame-rate",
+            "quality",
+        ] {
+            assert!(!has(key), "{scene}: {key}");
+        }
+        rt.state.settings.labs.capture = false;
+        assert!(
+            !entries(&rt.state)
+                .iter()
+                .any(|entry| matches!(entry.link, Link::Setting(Pane::Capture, _))),
+            "{scene}: Capture rows stay listed while its lab is off"
+        );
     }
 }

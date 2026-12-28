@@ -11,6 +11,12 @@ use std::sync::{Arc, Mutex};
 use super::Shot;
 use crate::app_settings::{ExportSize, RecordingQuality};
 
+mod progressive;
+pub(crate) use progressive::update_recording_words;
+#[cfg(target_os = "macos")]
+pub(crate) use progressive::{DirectRecordingPreview, open_recording_progressive};
+pub(super) use progressive::{Presented, finish_presented, shared_presented};
+
 /// Frames along the filmstrip, read when the recording opens.
 pub(super) const FRAMES: usize = 12;
 /// Filmstrip frame long edge, in pixels (also used for 2×2 contact sheets).
@@ -74,6 +80,8 @@ pub(crate) struct Clip {
     /// while `player` loads or sits at the start.
     pub(crate) poster: Option<Shot>,
     pub(crate) words: Vec<Word>,
+    /// Live transcription replaced `words` after this clip opened.
+    pub(super) words_updated: bool,
     /// The span kept, in ms.
     pub(crate) trim: [u64; 2],
     /// What a drag on the filmstrip holds.
@@ -133,6 +141,7 @@ impl Clip {
             frames,
             poster: None,
             words,
+            words_updated: false,
             trim: [0, duration_ms],
             holding: None,
             shown: 0,
@@ -223,6 +232,10 @@ impl Clip {
             loaded.sources = loaded.sources.or_else(|| self.sources.take());
         }
         loaded.saved_movies = self.saved_movies.clone();
+        if self.words_updated || (loaded.words.is_empty() && !self.words.is_empty()) {
+            loaded.words = std::mem::take(&mut self.words);
+        }
+        loaded.words_updated |= self.words_updated;
         loaded.live = self.live;
         loaded.moved = self.moved;
         loaded.playing = self.playing;
@@ -280,6 +293,13 @@ impl Clip {
     /// Whether the span kept is less than the whole recording.
     pub(crate) fn trimmed(&self) -> bool {
         self.trim != [0, self.duration_ms]
+    }
+
+    /// Replaces the words said over the movie (live transcription updates).
+    #[allow(dead_code)]
+    pub(crate) fn set_words(&mut self, words: Vec<Word>) {
+        self.words = words;
+        self.words_updated = true;
     }
 
     /// The words said inside the span kept, joined.
@@ -469,20 +489,40 @@ pub(super) fn sheet(frames: &[&Shot]) -> Option<(u32, u32, Vec<u8>)> {
 
 pub(super) fn sheet_pixels(frames: &[([u32; 2], &[u8])]) -> Option<(u32, u32, Vec<u8>)> {
     let [w, h] = frames.first()?.0;
+    if w == 0 || h == 0 {
+        return None;
+    }
     let columns = if frames.len() == 1 { 1 } else { 2 };
-    let rows = frames.len().div_ceil(columns) as u32;
-    let (sw, sh) = (w * columns as u32, h * rows);
-    let mut out = vec![0; (sw * sh * 4) as usize];
+    let rows = u32::try_from(frames.len().div_ceil(columns)).ok()?;
+    let sw = w.checked_mul(columns as u32)?;
+    let sh = h.checked_mul(rows)?;
+    let (sw_usize, sh_usize) = (sw as usize, sh as usize);
+    let len = sw_usize.checked_mul(sh_usize)?.checked_mul(4)?;
+    let row_bytes = (w as usize).checked_mul(4)?;
+    let frame_bytes = (h as usize).checked_mul(row_bytes)?;
+    if !frames
+        .iter()
+        .any(|(size, rgba)| *size == [w, h] && rgba.len() >= frame_bytes)
+    {
+        return None;
+    }
+    let mut out = vec![0; len];
+    let mut wrote = 0;
     for (i, (size, rgba)) in frames.iter().enumerate() {
-        if *size != [w, h] || rgba.len() < (w * h * 4) as usize {
+        if *size != [w, h] || rgba.len() < frame_bytes {
             continue;
         }
-        let (cx, cy) = ((i % columns) as u32 * w, (i / columns) as u32 * h);
-        for y in 0..h {
-            let from = (y * w * 4) as usize;
-            let to = (((cy + y) * sw + cx) * 4) as usize;
-            out[to..to + (w * 4) as usize].copy_from_slice(&rgba[from..from + (w * 4) as usize]);
+        let cx = (i % columns) * (w as usize);
+        let cy = (i / columns) * (h as usize);
+        for y in 0..h as usize {
+            let from = y * row_bytes;
+            let to = ((cy + y) * sw_usize + cx) * 4;
+            out[to..to + row_bytes].copy_from_slice(&rgba[from..from + row_bytes]);
         }
+        wrote += 1;
+    }
+    if wrote == 0 {
+        return None;
     }
     Some((sw, sh, out))
 }
@@ -516,15 +556,20 @@ pub(crate) fn recorded(bundle: &std::path::Path) -> anyhow::Result<(PathBuf, Vec
     Ok((movie, words))
 }
 
-/// Reads the recording `movie`, with the `words` said over it: its length
-/// and filmstrip. `recorded` above only resolves the package, without starting a helper.
+/// Reads the recording `movie` with `cache` for its decoded filmstrip and poster
+/// images, or a local throwaway cache when `None`.
+/// `recorded` above only resolves the package, without starting a helper.
 /// Takes a second or so; off the main thread.
 #[cfg(target_os = "macos")]
-pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_with_cache(
+    movie: PathBuf,
+    words: Vec<Word>,
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     use crate::history::captures::RecordingIdentity;
     // Acquire the independent reader lease before the slower filmstrip decode.
     let (identity, sources) =
-        if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
+        if crate::labs::capture() && crate::app_settings::screen_recording_on() {
             (
                 RecordingIdentity::read(&movie),
                 crate::screenshots::recording::lookup(&movie),
@@ -532,7 +577,7 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
         } else {
             (None, None)
         };
-    let mut clip = load_media(movie, words)?;
+    let mut clip = load_media_with_cache(movie, words, cache)?;
     if let (Some(identity), Some(sources)) = (identity, sources)
         && RecordingIdentity::read(&clip.movie) == Some(identity)
     {
@@ -542,9 +587,14 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
     Ok(clip)
 }
 
-/// Decode a private preview without looking up a second archive entry.
+/// Decode a private preview's filmstrip and poster with `cache`, or a local
+/// throwaway cache when `None`.
 #[cfg(target_os = "macos")]
-pub(super) fn load_media(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_media_with_cache(
+    movie: PathBuf,
+    words: Vec<Word>,
+    cache: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     use scrawl_capture::helper::{self, FrameTimes};
     let probe = helper::probe(&movie)?;
     let duration_ms = probe.duration_ms.max(1);
@@ -564,14 +614,20 @@ pub(super) fn load_media(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Cli
     let decode_shot =
         |frame: scrawl_capture::model::RgbaFrame, scale: f32| -> anyhow::Result<Shot> {
             let rgba = frame.rgba;
-            let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
-                frame.width,
-                frame.height,
-                (*rgba).clone(),
-            );
+            let image = match cache {
+                Some(cache) => cache.rgba(frame.width, frame.height, (*rgba).clone()),
+                None => rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
+                    frame.width,
+                    frame.height,
+                    (*rgba).clone(),
+                ),
+            };
             image
                 .wait()
                 .map_err(|_| anyhow::anyhow!("could not decode a frame"))?;
+            // Start GPU upload now so filmstrip frames and the poster never
+            // cold-flash by being deferred past their first draw.
+            image.warm();
             Ok(Shot {
                 image,
                 rgba,
@@ -617,7 +673,11 @@ pub(super) fn load_media(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Cli
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn load(_: PathBuf, _: Vec<Word>) -> anyhow::Result<Clip> {
+pub(super) fn load_with_cache(
+    _: PathBuf,
+    _: Vec<Word>,
+    _: Option<&rune::ImageCache>,
+) -> anyhow::Result<Clip> {
     anyhow::bail!("recordings open on macOS only")
 }
 
@@ -674,7 +734,7 @@ fn annotation_packages_open_in_the_editor_with_hexs_own_decoder() {
         fs::write(&video, movie).unwrap();
         let (file, words) = recorded(dir).unwrap();
         assert_eq!(words[0].t0, 280, "on the movie's clock");
-        let clip = load(file, words).unwrap();
+        let clip = load_with_cache(file, words, None).unwrap();
         assert!(!clip.frames.is_empty());
         assert!(clip.picture().is_some());
         assert_eq!(clip.words[1].text, "this");
@@ -736,4 +796,53 @@ fn partial_path(out: &std::path::Path) -> std::path::PathBuf {
         .file_name()
         .map_or_else(|| "export".into(), |name| name.to_string_lossy());
     out.with_file_name(format!(".partial-{name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(text: &str) -> Word {
+        Word {
+            t0: 0,
+            t1: 100,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn upgrading_keeps_live_words_that_arrived_before_a_nonempty_snapshot() {
+        let mut live = Clip::new(
+            "recording.mp4".into(),
+            1_000,
+            Vec::new(),
+            vec![word("older")],
+        );
+        live.set_words(vec![word("newer")]);
+        let loaded = Clip::new(
+            "recording.mp4".into(),
+            1_000,
+            Vec::new(),
+            vec![word("older")],
+        );
+        live.upgrade(loaded);
+        assert_eq!(live.words, vec![word("newer")]);
+        assert!(live.words_updated);
+    }
+
+    #[test]
+    fn a_contact_sheet_without_a_matching_pixel_frame_is_none() {
+        assert!(sheet_pixels(&[]).is_none());
+        assert!(sheet_pixels(&[([0, 10], &[])]).is_none());
+        assert!(sheet_pixels(&[([10, 10], &[])]).is_none());
+        assert!(sheet_pixels(&[([u32::MAX, u32::MAX], &[])]).is_none());
+        let pixels = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let (w, h, out) = sheet_pixels(&[([2, 2], &pixels)]).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(out, pixels);
+        let (w, h, out) = sheet_pixels(&[([2, 2], &pixels), ([2, 2], &pixels)]).unwrap();
+        assert_eq!((w, h), (4, 2));
+        assert_eq!(out.len(), 32);
+        assert!(sheet_pixels(&[([2, 2], &pixels[..8])]).is_none());
+    }
 }

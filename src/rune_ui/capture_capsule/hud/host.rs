@@ -4,6 +4,7 @@
 
 mod bridge;
 mod camera;
+pub(super) use camera::preview_rect as camera_rect;
 mod drawing;
 #[cfg(target_os = "macos")]
 mod effects;
@@ -24,6 +25,7 @@ use rune::{
 use super::contract::{HudAction, HudError, HudPhase, HudSnapshot, HudWindow};
 use super::live::{self, LiveHost, LiveState};
 use super::menus::{Menu, MenuHost};
+use super::placement;
 use super::selection;
 use super::setup::{self, SetupHost, SetupState};
 use super::{live_view, setup_view};
@@ -163,12 +165,30 @@ impl Host {
             self.hide(tx);
             return true;
         };
+        drawing::release(self, &scene, tx);
         let hud = &scene.hud;
         let display = hud.selection.display;
         let prior = self.scene.as_ref();
         let first = !self.shown || prior.is_none_or(|prev| prev.hud.session_id != hud.session_id);
         let moved = first || prior.is_none_or(|prev| prev.hud.selection.display != display);
         let phase = first || prior.is_none_or(|prev| prev.hud.phase != hud.phase);
+        // The live bar and Processing pill share one placement across their
+        // transition, including a Finish-error revert back to Recording.
+        let keeps_live = !first
+            && !moved
+            && matches!(hud.phase, HudPhase::Recording | HudPhase::Processing)
+            && prior.is_some_and(|prev| {
+                matches!(prev.hud.phase, HudPhase::Recording | HudPhase::Processing)
+            });
+        if hud.phase == HudPhase::Setup
+            && prior.is_some_and(|prev| {
+                prev.hud.selection != hud.selection || prev.generation != scene.generation
+            })
+        {
+            self.setup.drag = None;
+            self.setup.released = None;
+            tx.instant();
+        }
         let keys = phase
             || prior.is_none_or(|prev| {
                 prev.hud.confirming_discard != hud.confirming_discard
@@ -188,7 +208,9 @@ impl Host {
             self.effects.clear();
             self.menu = None;
             self.setup = SetupState::default();
-            self.live = LiveState::default();
+            if !keeps_live {
+                self.live = LiveState::default();
+            }
             self.drawing = drawing::Drawing::default();
             self.busy = None;
             tx.blur();
@@ -203,7 +225,10 @@ impl Host {
             // on a setup control that survives the device change.
             tx.return_focus("hud-options", tx.focus_visible());
         }
-        if !hud.effects.draw && !scene.shift || hud.confirming_discard {
+        if !hud.effects.draw && !scene.shift
+            || hud.confirming_discard
+            || hud.phase == HudPhase::Processing
+        {
             self.drawing.cancel();
         }
         if first {
@@ -214,7 +239,8 @@ impl Host {
         }
         let [x, y, width, height] = display.frame;
         let setup = hud.phase == HudPhase::Setup;
-        let needs_keys = setup || hud.confirming_discard || hud.effects.draw;
+        let needs_keys = setup
+            || (hud.phase == HudPhase::Recording && (hud.confirming_discard || hud.effects.draw));
         if let Some(busy) = &mut self.busy {
             let status = busy.status.take();
             busy.clone_from(hud);
@@ -419,10 +445,16 @@ impl Host {
         let reduced = self.reduced.get();
         let host_ns = self.host_ns();
         let mut dirty = self.setup.tooltip.poll(tx.clock());
+        if self.setup.expire_release(tx.clock()) {
+            tx.instant();
+            dirty = true;
+        } else if let Some((_, deadline)) = self.setup.released {
+            tx.wake_after(std::time::Duration::from_secs_f64(deadline - tx.clock()));
+        }
         dirty |= live::poll(self, &hud, host_ns, reduced, tx);
         dirty |= self.drawing.expire(host_ns, tx);
         #[cfg(all(target_os = "macos", hex_capture))]
-        if self.desktop.is_some() && self.presented {
+        if self.desktop.is_some() && self.presented && hud.phase != HudPhase::Processing {
             let scene = self.scene.as_ref().expect("shown HUD");
             dirty |= self.camera.poll(scene, host_ns, tx);
         }
@@ -451,6 +483,9 @@ impl SetupHost for Host {
     }
     fn dispatch(&mut self, action: HudAction, tx: &mut Tx) {
         self.actions(vec![action], tx);
+        if self.busy.is_some() {
+            self.setup.released = None;
+        }
     }
     fn active_menu(&self) -> Option<&Menu> {
         self.menu.as_ref()
@@ -494,13 +529,19 @@ fn on_key(host: &mut Host, event: &KeyEvent, tx: &mut Tx) -> bool {
         // Rune's modal handles Escape and restores the trigger.
         return false;
     }
-    if !matches!(event.key, Key::Escape | Key::Enter) {
+    let select_screen = host.snapshot().selection.is_empty_area()
+        && event.mods == rune::Mods::default()
+        && matches!(&event.key, Key::Text(text) if text == " ");
+    if !select_screen && !matches!(event.key, Key::Escape | Key::Enter) {
         return false;
     }
     if tx.key_repeat() {
         return true;
     }
     let hud = host.scene.as_ref().expect("shown HUD").hud.clone();
+    if hud.phase == HudPhase::Processing {
+        return false;
+    }
     if hud.phase == HudPhase::Recording {
         return event.key == Key::Escape && live::escape(host, &hud, tx);
     }
@@ -534,22 +575,33 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
     };
     let hud = host.snapshot();
     let display = hud.selection.display;
-    let [x, y, w, h] = display.frame;
+    let [dx, dy, w, h] = display.frame;
     let root = el()
         .key("recording-hud")
         .size(w, h)
-        .hover_motion_within(Anim::INSTANT, Anim::INSTANT)
-        .child(selection::view(p, host, reduced));
+        .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
     match hud.phase {
+        HudPhase::Processing => root.child(live_view::view::<Host>(p, hud, &host.live)),
         HudPhase::Setup => {
+            if hud.selection.is_empty_area() {
+                return root.child(selection::view(p, host, None, reduced));
+            }
+            // Anchor to the committed frame so the panel stays steady mid-drag.
+            let target = (hud.target != crate::app_settings::RecordKind::Screen)
+                .then(|| placement::local_target(display, hud.selection.frame))
+                .flatten();
+            let [fx, fy, fw, fh] = hud.selection.frame;
+            let local_frame = [fx - dx, fy - dy, fw, fh];
+            let top_tag =
+                target.and_then(|_| selection::external_tag(p, hud, &host.setup, local_frame));
+            let panel = setup_view::placement(display, target, top_tag, camera::preview_rect(hud));
+            let root = root.child(selection::view(p, host, Some(panel), reduced));
             let root = if host.setup.crop || host.setup.dragging() {
                 root
             } else {
                 host.camera.view(root, p, hud)
             };
-            let [vx, vy, vw, vh] = display.visible_frame;
-            let bounds = [vx - x, vy - y, vw, vh];
-            let panel = setup_view::placement(bounds);
+            let bounds = placement::local_visible(display);
             let mut root = root.child(setup_view::view(p, host, [panel[0], panel[1]], reduced));
             if let Some(menu) = &host.menu {
                 root = root.child(menu.view::<Host>(
@@ -562,9 +614,11 @@ pub(crate) fn render(host: &Host, p: Paint, reduced: bool) -> El {
             }
             root
         }
-        HudPhase::Recording => host
-            .camera
-            .view(root.child(drawing::view(p, host, scene)), p, hud)
-            .child(live_view::view::<Host>(p, hud, &host.live)),
+        HudPhase::Recording => {
+            let root = root.child(selection::view(p, host, None, reduced));
+            host.camera
+                .view(root.child(drawing::view(p, host, scene)), p, hud)
+                .child(live_view::view::<Host>(p, hud, &host.live))
+        }
     }
 }

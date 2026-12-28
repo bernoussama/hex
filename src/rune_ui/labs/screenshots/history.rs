@@ -1,5 +1,6 @@
 //! Retention also limits which recordings appear. Clearing only deletes private copies.
 use super::*;
+use crate::rune_ui::lists::{self, small_button};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 #[derive(Default)]
@@ -106,7 +107,7 @@ fn clear_controls(ui: &Ui, p: Paint) -> El {
     };
     row()
         .key("history-clear")
-        .px(METRICS.row_px)
+        .px(crate::rune_ui::controls::row_px(p))
         .py(8.0)
         .gap(8.0)
         .center_y()
@@ -130,29 +131,10 @@ fn change_days(ui: &mut Ui, days: u32) {
     }
 }
 
-pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
+pub(super) fn retention_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let s = &ui.settings.screenshots;
-    let mut rows = vec![toggle_row(
-        p,
-        "screenshot-history-enabled",
-        tr("Keep capture history"),
-        Some(tr(
-            "Hex keeps up to 500 screenshots (512 MiB) and separate microphone and system audio tracks on this Mac for editing. Saved recordings stay listed even when Screen recording is off.",
-        )),
-        s.history_enabled,
-        |ui| {
-            if matches!(ui.screenshot_folder.clear, Clear::Busy(_)) {
-                return;
-            }
-            if ui.update(|settings| settings.screenshots.history_enabled ^= true) {
-                ui.screenshot_folder.shorter_history = None;
-                ui.screenshot_folder.clear = Clear::Idle;
-            }
-        },
-    )];
     if !s.history_enabled {
-        rows.push(clear_controls(ui, p));
-        return rows;
+        return vec![clear_controls(ui, p)];
     }
     let days = [
         (1, "1", tr("1 day")),
@@ -160,14 +142,14 @@ pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
         (7, "7", tr("7 days")),
         (30, "30", tr("30 days")),
     ];
-    rows.push(choice(
+    let mut rows = vec![choice(
         p,
         "screenshot-history-days",
         tr("Keep for"),
         s.history_days,
         days,
         change_days,
-    ));
+    )];
     if let Some((days, _, duration)) = ui
         .screenshot_folder
         .shorter_history
@@ -181,7 +163,7 @@ pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
         rows.push(
             row()
                 .key("history-confirm")
-                .px(METRICS.row_px)
+                .px(crate::rune_ui::controls::row_px(p))
                 .py(8.0)
                 .center_y()
                 .gap(8.0)
@@ -212,5 +194,21 @@ pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
                 )),
         );
     }
+    rows
+}
+
+pub(super) fn history_rows(ui: &Ui, p: Paint) -> Vec<El> {
+    let s = &ui.settings.screenshots;
+    let mut rows = vec![toggle_row(
+        p,
+        "screenshot-history-enabled",
+        tr("Keep capture history"),
+        Some(tr(
+            "Hex keeps up to 500 screenshots (512 MiB) and separate microphone and system audio tracks on this Mac for editing. Saved recordings stay listed even when Screen recording is off.",
+        )),
+        s.history_enabled,
+        super::toggle_history,
+    )];
+    rows.extend(retention_rows(ui, p));
     rows
 }

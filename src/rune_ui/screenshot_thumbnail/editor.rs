@@ -1,9 +1,9 @@
-//! Labs › Screenshots: the editor a click on the thumbnail opens, a panel
-//! floating over the display under the pointer, as CleanShot's is. It
-//! shows the shot with editable marks and a crop. The edited shot goes
-//! to the clipboard, a file, or an OpenCode session.
-//! Escape or ✕ closes it; until then it stays, and the panel moves by its
-//! edges.
+//! Labs › Screenshots: the editor a click on the thumbnail opens, a native
+//! panel window centered on the display under the pointer. It shows the
+//! shot with editable marks and a crop. The edited shot goes to the
+//! clipboard, a file, or an OpenCode session.
+//! Escape, ✕, or the native close control closes it; until then it stays,
+//! and the window moves by its titlebar.
 //!
 //! The words said over a shot show under it and go with it to a session
 //! (`screenshots::narration`).
@@ -12,6 +12,7 @@
 //! tools stay hidden.
 
 pub(crate) mod clip;
+mod copy_close;
 mod effects;
 mod export;
 pub(super) mod image_layer;
@@ -27,6 +28,7 @@ mod notes;
 mod recording;
 mod render;
 mod shortcuts;
+mod stack;
 mod style;
 mod text;
 mod toolbar;
@@ -43,12 +45,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rune::tok::space;
+use rune::{AppHandle, Phase, Tx, WindowHandle};
 #[cfg(test)]
 use rune::{Key, KeyEvent};
-use rune::{OverlayHandle, Phase, Tx};
 
 use self::clip::Clip;
-use self::export::{Export, deliver, load_sessions};
+use self::export::{Export, ExportGuard, deliver, load_sessions};
 use self::marks::{Ink, Mark, Rect, Tool};
 use self::shortcuts::on_key;
 #[cfg(test)]
@@ -57,6 +59,9 @@ use crate::app_settings::{ExportSize, ScreenshotFormat};
 use crate::desktop::file_dialog;
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::capture_capsule::surface::CHIP_H;
+#[cfg(target_os = "macos")]
+pub(crate) use clip::open_recording_progressive;
+pub(crate) use clip::update_recording_words;
 pub(crate) use narration::Narration;
 use narration::{GENERATION, OPEN};
 #[cfg(target_os = "macos")]
@@ -69,8 +74,8 @@ const PAD: f32 = space::S2;
 const GAP: f32 = space::S2;
 /// Wide enough for the toolbar whatever the shot.
 const MIN_W: f32 = 560.0;
-const TOOLS_H: f32 = 32.0;
-const OPTIONS_H: f32 = 30.0;
+const TOOLS_H: f32 = crate::rune_ui::controls::METRICS.row_h;
+const OPTIONS_H: f32 = crate::rune_ui::controls::METRICS.row_h_compact;
 /// Leave room for the widest tool set without resizing small shots on each pick.
 const MARKUP_W: f32 = 1088.0;
 const LEGACY_TOOLS: [Tool; 6] = [
@@ -183,6 +188,8 @@ pub(crate) struct Editor {
     /// A recording's export under way: the button pressed and the share
     /// done. Another waits until it's over.
     exporting: Option<(Pressed, f32)>,
+    /// An export is running, including one whose button shows no progress.
+    export_in_flight: bool,
     /// The macOS display ID the editor is currently pinned to.
     display_id: Option<u32>,
     /// The display's size in points.
@@ -247,7 +254,11 @@ pub(crate) struct Editor {
     /// The shot flying from its card and back, when a card opened it.
     zoom: Option<zoom::Zoom>,
     now: f64,
-    overlay: Option<OverlayHandle<Editor>>,
+    app: Option<AppHandle<Editor>>,
+    window: Option<WindowHandle>,
+    images: Option<Arc<rune::ImageCache>>,
+    window_size: std::cell::Cell<Option<[f32; 2]>>,
+    chrome_insets: std::cell::Cell<Option<rune::ChromeInsets>>,
 }
 
 /// The panel in display points; all other rectangles relative to the panel.
@@ -255,9 +266,13 @@ pub(crate) struct Editor {
 pub(crate) struct Layout {
     panel: [f32; 4],
     bar_h: f32,
+    bar_left: f32,
+    bar_right: f32,
+    crop_pad: f32,
     actions: Rect,
-    history_above: bool,
-    extras_above: bool,
+    show_history: bool,
+    show_narrate: bool,
+    compact_copy: bool,
     options: [f32; 4],
     /// Visible portion of the shot inside the panel.
     image: [f32; 4],
@@ -312,7 +327,7 @@ impl Editor {
             self.v11_override.unwrap_or(true)
         }
         #[cfg(not(test))]
-        crate::labs::screenshots()
+        crate::labs::capture()
     }
 
     /// `shot` open on a display `screen` points large, as a still.
@@ -336,14 +351,22 @@ impl Editor {
         self.release_previous();
         #[cfg(test)]
         let v11_override = self.v11_override;
+        let app = self.app.take();
+        let window = self.window.take();
+        let images = self.images.take();
+        let chrome_insets = self.chrome_insets.get();
+        let now = self.now;
         *self = Self {
             #[cfg(test)]
             v11_override,
             shot: Some(shot),
             screen,
             on: true,
-            now: self.now,
-            overlay: self.overlay.take(),
+            now,
+            app,
+            window,
+            images,
+            chrome_insets: std::cell::Cell::new(chrome_insets),
             ..Self::default()
         };
         self.markup_active = self.v11();
@@ -356,13 +379,21 @@ impl Editor {
 
     fn load_clip(&mut self, clip: Clip, screen: [f32; 2]) {
         self.release_previous();
+        let app = self.app.take();
+        let window = self.window.take();
+        let images = self.images.take();
+        let chrome_insets = self.chrome_insets.get();
+        let now = self.now;
         *self = Self {
             clip: Some(clip),
             export_size: crate::app_settings::screenshot_settings().export_size,
             screen,
             on: true,
-            now: self.now,
-            overlay: self.overlay.take(),
+            now,
+            app,
+            window,
+            images,
+            chrome_insets: std::cell::Cell::new(chrome_insets),
             // An export of the recording shown before reports to nothing.
             generation: GENERATION.fetch_add(1, Ordering::Relaxed),
             ..Self::default()
@@ -377,7 +408,7 @@ impl Editor {
             clip.player = Some(player);
             clip.live = true;
             #[cfg(target_os = "macos")]
-            if crate::labs::screenshots() && crate::app_settings::screen_recording_on() {
+            if crate::labs::capture() && crate::app_settings::screen_recording_on() {
                 self.start_recording_editor();
             }
         }
@@ -425,19 +456,40 @@ impl Editor {
                 self.give_back();
             }
             tx.animated();
-            if self.zoom_out() {
-                tx.wake_after(Duration::ZERO);
-            } else {
-                self.leaving = Some(self.now);
-                tx.wake_after(Duration::from_secs_f64(LEAVE_S));
-            }
+            let _ = self.zoom_out();
+            self.leaving = Some(self.now);
+            tx.wake_after(Duration::from_secs_f64(LEAVE_S));
         }
     }
 
-    fn keys(&self) {
-        if let Some(overlay) = &self.overlay {
-            overlay.request_keys();
+    fn finish_close(&mut self) {
+        self.leaving = None;
+        self.give_back();
+        self.shot = None;
+        self.pending_shot = None;
+        self.clip = None;
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        {
+            self.recording = None;
         }
+        self.on = false;
+        self.finish_export();
+    }
+
+    fn keys(&self) {
+        if let Some(window) = &self.window {
+            window.focus();
+        }
+    }
+
+    /// The shared per-editor image cache, wired to the editor window's waker.
+    pub(super) fn image_cache(&self) -> Option<&rune::ImageCache> {
+        self.images.as_deref()
+    }
+
+    /// Whether the editor owns a native window.
+    pub(super) fn has_window(&self) -> bool {
+        self.window.is_some()
     }
 
     fn pick(&mut self, tool: Tool) {
@@ -525,8 +577,8 @@ impl Editor {
                 f64::from(ih),
             ];
             ANNOTATING_SELF.store(true, Ordering::Release);
-            if let Some(overlay) = EDITOR.get() {
-                overlay.set_exclude_from_capture(false);
+            if let Some(editor) = EDITOR.get() {
+                editor.window.set_exclude_from_capture(false);
             }
             let win = EDITOR_WINDOW.load(Ordering::Acquire);
             if win != 0 {
@@ -552,7 +604,7 @@ impl Editor {
             sessions: Sessions::Loading,
             selected: 0,
         });
-        load_sessions(self.overlay.clone());
+        load_sessions(self.app.clone());
     }
 
     /// A dictation over the shot is now `listen`. Leaving it idle keeps the
@@ -659,7 +711,7 @@ impl Editor {
         self.finish_fields();
         self.send = None;
         tx.animated();
-        if !self.on || self.saving.is_some() || self.exporting.is_some() {
+        if !self.on || self.saving.is_some() || self.export_busy() {
             return;
         }
         if self.picture().is_none() {
@@ -669,10 +721,10 @@ impl Editor {
         if let Some(directory) = &dialog.directory {
             let _ = std::fs::create_dir_all(directory);
         }
-        let overlay = self.overlay.clone();
+        let app = self.app.clone();
         self.saving = Some(file_dialog::open_over_overlays(dialog, move || {
-            if let Some(overlay) = &overlay {
-                overlay.update(Editor::save_answered);
+            if let Some(app) = &app {
+                app.update(Editor::save_answered);
             }
         }));
     }
@@ -769,7 +821,9 @@ impl Editor {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
         let words = self.words.trim().to_owned();
-        let overlay = self.overlay.clone();
+        let generation = self.generation;
+        let app = self.app.clone();
+        let cache = self.images.clone();
         let spawned = std::thread::Builder::new()
             .name("hex-screenshot-export".into())
             .spawn(move || {
@@ -778,7 +832,8 @@ impl Editor {
                     if job.rgba.is_empty()
                         && let Some(file) = source_file.as_deref()
                     {
-                        let decoded = export::decode(file)?;
+                        let bytes = std::fs::read(file)?;
+                        let decoded = export::decode_bytes_with_cache(&bytes, cache.as_deref())?;
                         job.image = decoded.image;
                         job.rgba = decoded.rgba;
                         job.size = decoded.size;
@@ -791,23 +846,23 @@ impl Editor {
                     };
                     deliver(&out, &bytes, &words)
                 })();
-                let Some(overlay) = overlay else {
+                let Some(app) = app else {
                     return;
                 };
                 match result {
                     Ok(()) => {
                         let note = match &out {
-                            Out::Copy => tr("Copied").to_owned(),
-                            Out::Save(path) => return saved(&overlay, path, None, false),
+                            Out::Copy => return app.update(move |s, tx| s.copied_if(generation, tx)),
+                            Out::Save(path) => return saved(&app, path, Some(generation), false),
                             Out::Send(dest) => tr_fill("Sent to {}", &dest.name),
                             Out::Preview => return,
                         };
-                        overlay.update(move |s, tx| s.note(note, tx));
+                        app.update(move |s, tx| s.note_if(generation, note, tx));
                     }
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "could not export the edited screenshot");
                         let note = export_failure(&error, &out);
-                        overlay.update(move |s, tx| s.failed(note, out, tx));
+                        app.update(move |s, tx| s.failed_if(generation, note, out, tx));
                     }
                 }
             });
@@ -826,7 +881,7 @@ impl Editor {
         let Some(clip) = &self.clip else {
             return;
         };
-        if self.exporting.is_some() {
+        if self.export_busy() {
             return;
         }
         let settings = crate::app_settings::screenshot_settings();
@@ -845,6 +900,9 @@ impl Editor {
         tx: &mut Tx,
         deliver: impl FnOnce(&Out, &mut dyn FnMut(f64)) -> anyhow::Result<()> + Send + 'static,
     ) {
+        if self.export_busy() {
+            return;
+        }
         let pressed = out.pressed();
         if progress {
             self.exporting = Some((pressed, 0.0));
@@ -852,11 +910,13 @@ impl Editor {
         } else if let Out::Send(dest) = &out {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
-        let overlay = self.overlay.clone();
+        self.export_in_flight = true;
+        let app = self.app.clone();
         let generation = self.generation;
         let spawned = std::thread::Builder::new()
             .name("hex-recording-export".into())
             .spawn(move || {
+                let guard = ExportGuard::new(app.clone(), generation);
                 let mut shown = 0u8;
                 let mut progress = |share: f64| {
                     let percent = (share * 100.0).floor().clamp(0.0, 99.0) as u8;
@@ -864,8 +924,8 @@ impl Editor {
                         return;
                     }
                     shown = percent;
-                    if let Some(overlay) = &overlay {
-                        overlay.update(move |s, tx| {
+                    if let Some(app) = &app {
+                        app.update(move |s, tx| {
                             if s.generation != generation {
                                 return;
                             }
@@ -877,21 +937,22 @@ impl Editor {
                     }
                 };
                 let result = deliver(&out, &mut progress);
-                let Some(overlay) = overlay else {
+                guard.done();
+                let Some(app) = app else {
                     return;
                 };
                 match result {
                     Ok(()) => {
                         if let Out::Save(path) = &out {
                             return saved(
-                                &overlay,
+                                &app,
                                 path,
                                 Some(generation),
                                 close_recording,
                             );
                         }
                         let out = out.clone();
-                        overlay.update(move |s, tx| {
+                        app.update(move |s, tx| {
                             if s.generation != generation {
                                 return;
                             }
@@ -901,7 +962,7 @@ impl Editor {
                     Err(error) => {
                         tracing::warn!(error = %format!("{error:#}"), "could not export the recording");
                         let note = export_failure(&error, &out);
-                        overlay.update(move |s, tx| {
+                        app.update(move |s, tx| {
                             if s.generation == generation {
                                 s.export_failed(note, out, tx);
                             }
@@ -911,7 +972,7 @@ impl Editor {
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start a recording export");
-            self.exporting = None;
+            self.finish_export();
         }
     }
 
@@ -920,7 +981,7 @@ impl Editor {
     /// delivery has finished; Preview never closes, and legacy clips keep
     /// their notes and source-only save close rule.
     fn export_succeeded(&mut self, out: &Out, close_recording: bool, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         match out {
             Out::Save(path) => {
                 if close_recording || self.source() == Some(path.as_path()) {
@@ -938,7 +999,7 @@ impl Editor {
     }
 
     fn export_failed(&mut self, note: String, out: Out, tx: &mut Tx) {
-        self.exporting = None;
+        self.finish_export();
         self.failed(note, out, tx);
     }
 
@@ -969,7 +1030,7 @@ impl Editor {
 /// file now holds what the editor shows. A recording's `generation` drops
 /// the answer once another is open.
 fn saved(
-    overlay: &OverlayHandle<Editor>,
+    app: &AppHandle<Editor>,
     path: &std::path::Path,
     generation: Option<u64>,
     close_recording: bool,
@@ -981,7 +1042,7 @@ fn saved(
         });
     }
     let path = path.to_path_buf();
-    overlay.update(move |s, tx| {
+    app.update(move |s, tx| {
         if generation.is_some_and(|generation| generation != s.generation) {
             return;
         }
@@ -1073,6 +1134,17 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
         s.tool = if markup { Tool::Arrow } else { Tool::Pen };
         moved = true;
     }
+    if let Some(at) = s.leaving {
+        if now - at >= LEAVE_S {
+            s.finish_close();
+            if let Some(window) = &s.window {
+                window.close();
+            }
+            return true;
+        }
+        tx.wake_after(Duration::from_secs_f64(at + LEAVE_S - now));
+        return moved;
+    }
     if s.zooming_out() {
         return moved;
     }
@@ -1086,23 +1158,6 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
             tx.wake_after(PLAY_STEP);
         }
         _ => {}
-    }
-    if let Some(at) = s.leaving {
-        if now - at >= LEAVE_S {
-            s.leaving = None;
-            s.shot = None;
-            s.clip = None;
-            #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-            {
-                s.recording = None;
-            }
-            if let Some(overlay) = &s.overlay {
-                overlay.hide();
-            }
-            return true;
-        }
-        tx.wake_after(Duration::from_secs_f64(at + LEAVE_S - now));
-        return false;
     }
     if let Some((_, at)) = &s.note
         && s.failed.is_none()
@@ -1119,7 +1174,20 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
 
 // ─── Opening, exporting, sending ─────────────────────────────────────────────
 
-static EDITOR: OnceLock<OverlayHandle<Editor>> = OnceLock::new();
+#[derive(Clone)]
+struct EditorHandles {
+    app: AppHandle<Editor>,
+    window: WindowHandle,
+    images: Arc<rune::ImageCache>,
+}
+
+impl EditorHandles {
+    fn update(&self, f: impl FnOnce(&mut Editor, &mut Tx) + Send + 'static) {
+        self.app.update(f);
+    }
+}
+
+static EDITOR: OnceLock<EditorHandles> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static EDITOR_WINDOW: AtomicU32 = AtomicU32::new(0);
 static ANNOTATING_SELF: AtomicBool = AtomicBool::new(false);
@@ -1127,19 +1195,21 @@ static ANNOTATING_SELF: AtomicBool = AtomicBool::new(false);
 fn clear_self_annotate() {
     if ANNOTATING_SELF.swap(false, Ordering::AcqRel) {
         crate::capture_host::allow_own_window_in_capture(None);
-        if let Some(overlay) = EDITOR.get() {
-            overlay.set_exclude_from_capture(!crate::capture_host::own_windows_recorded());
+        if let Some(editor) = EDITOR.get() {
+            editor
+                .window
+                .set_exclude_from_capture(!crate::capture_host::own_windows_recorded());
         }
     }
 }
 
-/// Follows `capture.show_overlays_in_recordings` on the editor overlay.
+/// Follows `capture.show_overlays_in_recordings` on the editor window.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn show_in_recordings(shown: bool) {
-    if let Some(overlay) = EDITOR.get()
+    if let Some(editor) = EDITOR.get()
         && !ANNOTATING_SELF.load(Ordering::Acquire)
     {
-        overlay.set_exclude_from_capture(!shown);
+        editor.window.set_exclude_from_capture(!shown);
     }
 }
 
@@ -1164,37 +1234,90 @@ fn cancel_talking() {
     crate::screenshots::narration::cancel();
 }
 
-/// Adds the editor's overlay, hidden. Hidden, it holds no GPU surface.
+/// Adds the editor's native window, closed (and holding no GPU surface) until a shot or recording opens.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
-    use rune::{
-        DisplayTarget, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec,
+    use rune::{App, AppSpec, Chrome, CloseResponse, Titlebar, WindowOptions, WindowSpec};
+    let spec = AppSpec {
+        poll: Some(poll),
+        on_key: Some(on_key),
+        min_size: Some((1.0, 1.0)),
+        ..AppSpec::new("Hex", (MIN_W, 360.0), Editor::default, view::view)
     };
-    let spec = OverlaySpec::new("Hex screenshot editor", (1440.0, 900.0), view::view)
-        .options(OverlayOptions {
-            placement: Some(OverlayPlacement::FullScreen),
-            display: DisplayTarget::UnderPointer,
-            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
-            input: OverlayInput::Regions,
-            keys: KeyPolicy::OnDemand,
-            prewarm: cfg!(target_os = "macos"),
-            ..Default::default()
-        })
-        .release_gpu_when_hidden()
-        .modifier_keys()
-        .on_key(on_key)
-        .poll(poll);
+    let secondary = App::new(spec).windowless();
+    // `options` resets `MacWindowOptions`, so apply it before `macos_window`.
+    let spec = WindowSpec::from_app("screenshot-editor", secondary)
+        .options(WindowOptions::default().visible(false).resizable(false));
     #[cfg(target_os = "macos")]
-    let spec = spec.on_created(|created| {
-        if let Some(window) = created.window_number {
-            EDITOR_WINDOW.store(window, Ordering::Release);
-        }
-        mac_drop::attach(created.window_number);
+    let spec = spec.macos_window(
+        rune::MacWindowOptions::default()
+            .collection_behavior(
+                (objc2_app_kit::NSWindowCollectionBehavior::MoveToActiveSpace
+                    | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary)
+                    .0,
+            )
+            .exclude_from_capture(!crate::capture_host::own_windows_recorded()),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let spec = spec.exclude_from_capture(!crate::capture_host::own_windows_recorded());
+    let spec = spec
+        .titlebar(Titlebar::new(TOOLS_H).controls(true).own_frame(true))
+        .chrome(Chrome {
+            full_size_content: true,
+            traffic_lights: Some((14.0, 15.0)),
+            drag_regions: true,
+        })
+        .modifier_keys()
+        .release_gpu_when_closed()
+        .on_close_request(|s, tx| {
+            if !s.on {
+                s.finish_close();
+                return CloseResponse::Close;
+            }
+            if !s.busy_closing() {
+                s.close(tx);
+            }
+            CloseResponse::Defer
+        })
+        .on_open_failed(|s, _, _| s.finish_close())
+        .on_window(|window| {
+            #[cfg(target_os = "macos")]
+            {
+                let number = window.window_number();
+                if let Some(number) = number {
+                    EDITOR_WINDOW.store(number, Ordering::Release);
+                }
+                mac_drop::attach(number);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = window;
+        })
+        .on_window_released(|_| {
+            #[cfg(target_os = "macos")]
+            EDITOR_WINDOW.store(0, Ordering::Release);
+        });
+    let (app_handle, window) = app.window(spec);
+    let wake = app_handle.clone();
+    let waker: rune::Waker = std::sync::Arc::new(move || {
+        wake.update_if(|_, tx| {
+            tx.request_poll();
+            false
+        });
     });
-    let overlay = app.overlay(spec, Editor::default());
-    let handle = overlay.clone();
-    overlay.update(move |s, _| s.overlay = Some(handle));
-    let _ = EDITOR.set(overlay);
+    let images = Arc::new(rune::ImageCache::new(waker));
+    let state_app = app_handle.clone();
+    let state_window = window.clone();
+    let state_images = images.clone();
+    app_handle.update(move |s, _| {
+        s.app = Some(state_app);
+        s.window = Some(state_window);
+        s.images = Some(state_images);
+    });
+    let _ = EDITOR.set(EditorHandles {
+        app: app_handle,
+        window,
+        images,
+    });
 }
 
 /// The already-decoded picture and display geometry a thumbnail card hands
@@ -1211,71 +1334,72 @@ pub(crate) struct CardPreview {
     pub(crate) screen: [f32; 2],
 }
 
-fn pin_display(overlay: &OverlayHandle<Editor>, display_id: Option<u32>) {
-    #[cfg(target_os = "macos")]
-    let target = display_id.map_or(rune::DisplayTarget::UnderPointer, |id| {
-        rune::DisplayTarget::Native(rune::NativeDisplayId::MacOS(id))
-    });
-    #[cfg(not(target_os = "macos"))]
-    let target = {
-        let _ = display_id;
-        rune::DisplayTarget::UnderPointer
-    };
-    overlay.set_display(target);
-}
-
 /// Opens the Screenshots recording `movie`, with the `words` said over it,
 /// to trim, in place of anything open. Safe from any thread; reads its
 /// frames on its own.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn open_recording(movie: PathBuf, words: Vec<clip::Word>) {
-    open_movie(movie, words, None);
+    open_movie(movie, words, None, clip::shared_presented(None));
 }
 
-/// Open a temporary recording. The decoder, panel and each pending export
-/// retain the file independently of the originating capture or card.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn open_recording_leased(
-    path: PathBuf,
+fn open_movie(
+    movie: PathBuf,
     words: Vec<clip::Word>,
-    guard: Arc<dyn Send + Sync>,
+    guard: Option<Arc<dyn Send + Sync>>,
+    presented: clip::Presented,
 ) {
-    open_movie(path, words, Some(guard));
-}
-
-fn open_movie(movie: PathBuf, words: Vec<clip::Word>, guard: Option<Arc<dyn Send + Sync>>) {
-    let Some(overlay) = EDITOR.get().cloned() else {
+    let Some(editor) = EDITOR.get().cloned() else {
+        clip::finish_presented(
+            &presented,
+            Err("the screenshot editor is unavailable".into()),
+        );
         return;
     };
+    if editor.window.is_closed() {
+        clip::finish_presented(&presented, Err("the screenshot editor is closed".into()));
+        return;
+    }
+    let app = editor.app;
+    let images = editor.images;
+    let worker_presented = Arc::clone(&presented);
     let spawned = std::thread::Builder::new()
         .name("hex-recording-editor".into())
         .spawn(move || {
-            let Ok(clip) = Clip::decode_with_guard(guard, || clip::load(movie, words)) else {
+            let Ok(clip) = Clip::decode_with_guard(guard, || {
+                clip::load_with_cache(movie, words, Some(images.as_ref()))
+            }) else {
                 tracing::warn!("could not open the recording");
+                clip::finish_presented(
+                    &worker_presented,
+                    Err("could not open the recording".into()),
+                );
                 return;
             };
             let screen = export::screen_under_pointer();
-            let handle = overlay.clone();
-            overlay.update(move |s, tx| {
+            let ui_presented = Arc::clone(&worker_presented);
+            app.update(move |s, tx| {
                 // Dictation stays dictation: nothing talks over a recording.
                 *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 s.load_clip(clip, screen);
                 s.attach_player();
-                pin_display(&handle, None);
-                handle.show();
-                handle.request_keys();
+                s.show_window();
+                clip::finish_presented(&ui_presented, Ok(()));
                 tx.animated();
                 tx.wake_after(Duration::ZERO);
             });
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not open the recording editor");
+        clip::finish_presented(
+            &presented,
+            Err("could not start the recording editor".into()),
+        );
     }
 }
 
 /// Opens a recording card immediately using its in-memory first frame so the
 /// zoom flight starts with zero probe/filmstrip wait, then upgrades the
-/// filmstrip and high-res poster in place once `clip::load` finishes.
+/// filmstrip and high-res poster in place once `clip::load_with_cache` finishes.
 pub(crate) fn open_recording_from_card(
     movie: PathBuf,
     duration_ms: u64,
@@ -1284,10 +1408,16 @@ pub(crate) fn open_recording_from_card(
     from: From,
     guard: Option<Arc<dyn Send + Sync>>,
 ) {
-    let Some(overlay) = EDITOR.get().cloned() else {
+    let Some(editor) = EDITOR.get().cloned() else {
         zoom::unopened(Some(from));
         return;
     };
+    if editor.window.is_closed() {
+        zoom::unopened(Some(from));
+        return;
+    }
+    let app = editor.app;
+    let images = editor.images;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let preview_shot = Shot {
         image: preview.image.clone(),
@@ -1312,29 +1442,28 @@ pub(crate) fn open_recording_from_card(
     initial_clip.guard = guard.clone();
     initial_clip.poster = Some(preview_shot);
     initial_clip.pixels = preview.size;
-    let handle = overlay.clone();
-    overlay.update(move |s, tx| {
+    app.update(move |s, tx| {
         *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         s.load_clip(initial_clip, preview.screen);
         s.display_id = preview.display_id;
         s.generation = generation;
         s.zoom = Some(zoom::Zoom::new(from));
         s.attach_player();
-        pin_display(&handle, preview.display_id);
-        handle.show();
-        handle.request_keys();
+        s.show_window();
         tx.animated();
         tx.wake_after(Duration::ZERO);
     });
-    let bg_overlay = overlay.clone();
+    let bg_app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("hex-recording-editor".into())
         .spawn(move || {
-            let Ok(loaded) = Clip::decode_with_guard(guard, || clip::load(movie, words)) else {
+            let Ok(loaded) = Clip::decode_with_guard(guard, || {
+                clip::load_with_cache(movie, words, Some(images.as_ref()))
+            }) else {
                 tracing::warn!("could not load recording filmstrip");
                 return;
             };
-            bg_overlay.update(move |s, tx| {
+            bg_app.update(move |s, tx| {
                 if !s.on || s.generation != generation {
                     return;
                 }
@@ -1354,13 +1483,15 @@ pub(crate) fn open_recording_from_card(
 /// its own.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn open_with(path: PathBuf, words: String) {
+    let images = EDITOR.get().map(|editor| editor.images.clone());
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot-editor".into())
         .spawn(move || {
-            if export::decode(&path)
-                .and_then(|shot| present_still(shot, Some(path), words))
-                .is_err()
-            {
+            let decoded = std::fs::read(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| export::decode_bytes_with_cache(&bytes, images.as_deref()))
+                .and_then(|shot| present_still(shot, Some(path), words));
+            if decoded.is_err() {
                 tracing::warn!("could not open the screenshot");
             }
         });
@@ -1373,10 +1504,16 @@ pub(crate) fn open_with(path: PathBuf, words: String) {
 /// the zoom flight starts on the next frame with zero PNG decode wait, then
 /// swaps in the full-resolution decoded PNG in place.
 pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
-    let Some(overlay) = EDITOR.get().cloned() else {
+    let Some(editor) = EDITOR.get().cloned() else {
         zoom::unopened(Some(from));
         return;
     };
+    if editor.window.is_closed() {
+        zoom::unopened(Some(from));
+        return;
+    }
+    let app = editor.app;
+    let images = editor.images;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     let preview_shot = Shot {
         image: preview.image,
@@ -1384,9 +1521,8 @@ pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
         size: preview.size,
         scale: preview.scale,
     };
-    let handle = overlay.clone();
     let file_for_ui = path.clone();
-    overlay.update(move |s, tx| {
+    app.update(move |s, tx| {
         s.load(preview_shot, preview.screen);
         s.display_id = preview.display_id;
         s.zoom = Some(zoom::Zoom::new(from));
@@ -1396,24 +1532,29 @@ pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
         s.waiting = None;
         s.generation = generation;
         *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, file_for_ui));
-        pin_display(&handle, preview.display_id);
-        handle.show();
-        handle.request_keys();
+        s.show_window();
         tx.animated();
         tx.wake_after(Duration::ZERO);
     });
-    let bg_overlay = overlay.clone();
+    let bg_app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot-editor".into())
         .spawn(move || {
-            let shot = match export::decode(&path) {
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not read full screenshot");
+                    return;
+                }
+            };
+            let shot = match export::decode_bytes_with_cache(&bytes, Some(images.as_ref())) {
                 Ok(shot) => shot,
                 Err(error) => {
                     tracing::warn!(%error, path = %path.display(), "could not decode full screenshot");
                     return;
                 }
             };
-            bg_overlay.update(move |s, tx| {
+            bg_app.update(move |s, tx| {
                 if !s.on || s.generation != generation {
                     return;
                 }
@@ -1431,24 +1572,28 @@ pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
 /// No card, file path, or dictation target is required.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn open_markup(bytes: &[u8]) -> anyhow::Result<()> {
-    present_still(export::decode_bytes(bytes)?, None, String::new())
+    let images = EDITOR.get().map(|editor| editor.images.clone());
+    present_still(
+        export::decode_bytes_with_cache(bytes, images.as_deref())?,
+        None,
+        String::new(),
+    )
 }
 
 fn present_still(shot: Shot, file: Option<PathBuf>, words: String) -> anyhow::Result<()> {
-    let overlay = EDITOR
+    let editor = EDITOR
         .get()
         .ok_or_else(|| anyhow::anyhow!("screenshot editor unavailable"))?;
+    let app = editor.app.clone();
     let screen = export::screen_under_pointer();
-    overlay.update(move |s, tx| {
+    app.update(move |s, tx| {
         s.load(shot, screen);
         s.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         s.file = file;
         s.words = words;
         *OPEN.lock().unwrap_or_else(|e| e.into_inner()) =
             s.file.clone().map(|path| (s.generation, path));
-        pin_display(overlay, None);
-        overlay.show();
-        overlay.request_keys();
+        s.show_window();
         tx.animated();
         tx.wake_after(Duration::ZERO);
     });
@@ -1523,19 +1668,20 @@ mod integration_tests {
             let mut editor = Editor::still(shot([1024, 256], 1.0), [width, 640.0]);
             editor.words = "Annotation ".repeat(32);
             let l = editor.layout();
-            assert_eq!(
-                l.bar_h,
-                if width == 640.0 {
-                    2.0 * TOOLS_H
-                } else {
-                    TOOLS_H
-                }
-            );
-            assert!(l.options[0] > PAD + topbar::TOOLS_W);
-            assert_eq!(l.options[1] + OPTIONS_H * 0.5, PAD + TOOLS_H * 0.5);
-            assert_eq!(l.options[2], toolbar::options_width(&editor));
+            let rows = topbar::rows(&editor, l.panel[2], rune::ChromeInsets::default());
+            let options_w = toolbar::options_width(&editor);
+            assert!(options_w > 0.0, "updated Arrow toggle has width");
+            assert_eq!(l.bar_h, rows.height);
+            assert_eq!(l.bar_left, rows.left);
+            assert_eq!(l.bar_right, rows.right);
+            assert_eq!(l.options, rows.options);
+            assert_eq!(l.actions, rows.actions);
+            assert_eq!(l.show_history, rows.show_history);
+            assert_eq!(l.show_narrate, rows.show_narrate);
+            assert_eq!(l.compact_copy, rows.compact_copy);
+            assert_eq!(l.options[2], options_w);
             assert_eq!(l.options[3], OPTIONS_H);
-            assert_eq!(l.image[1], PAD + l.bar_h + GAP);
+            assert_eq!(l.image[1], l.bar_h + GAP);
             assert_eq!(l.panel[3], l.words[1] + l.words[3] + PAD);
             assert!(l.panel[3] <= editor.screen[1] - 2.0 * MARGIN);
         }
@@ -1548,13 +1694,23 @@ mod integration_tests {
             s.pick(tool);
             let l = s.layout();
             assert_eq!(l.panel[2], MARKUP_W);
-            assert_eq!(2.0 * l.image[0] + l.image[2], l.panel[2]);
+            assert_eq!(
+                2.0 * l.image[0] + l.image[2],
+                l.panel[2],
+                "image stays centered for {tool:?}"
+            );
             assert_eq!(l.bar_h, TOOLS_H, "{tool:?}");
-            assert_eq!(l.actions[1], PAD);
+            assert_eq!(l.actions[1], 0.0);
             assert_eq!(l.options[2], toolbar::options_width(&s));
+            if tool == Tool::Crop {
+                assert!(l.crop_pad > 0.0, "crop reserves room for its handles");
+                assert!(l.options[2] > 0.0, "crop shows Reset and Done");
+            } else {
+                assert_eq!(l.crop_pad, 0.0, "{tool:?}");
+            }
             if l.options[2] == 0.0 {
                 assert_eq!(l.options[3], 0.0);
-                assert_eq!(l.actions[0], PAD + topbar::TOOLS_W);
+                assert_eq!(l.actions[0], l.options[0]);
             } else {
                 assert_eq!(l.actions[0], l.options[0] + l.options[2]);
             }
@@ -1562,22 +1718,18 @@ mod integration_tests {
     }
 
     #[test]
-    fn highlight_wraps_actions_before_options_and_shares_the_last_row_at_minimum_width() {
+    fn highlight_stays_single_row_and_overflows_actions_at_minimum_width() {
         for width in [MIN_W, 680.0] {
             let mut s = Editor::still(shot([120, 80], 1.0), [width, 640.0]);
             s.pick(Tool::Highlight);
             let l = s.layout();
-            assert_eq!(l.bar_h, 2.0 * TOOLS_H);
+            assert_eq!(l.bar_h, TOOLS_H, "strictly one row at {width}");
+            assert_eq!(l.actions[1], 0.0);
+            assert_eq!(l.options[1], (TOOLS_H - OPTIONS_H) * 0.5);
+            assert!(l.options[0] > l.bar_left + topbar::TOOLS_W);
             assert_eq!(l.options[2], toolbar::options_width(&s));
-            assert_eq!(l.actions[1], PAD + TOOLS_H);
-            if width == MIN_W {
-                assert_eq!(l.options[0], PAD);
-                assert_eq!(l.options[1] + OPTIONS_H * 0.5, l.actions[1] + TOOLS_H * 0.5);
-                assert_eq!(l.actions[0], PAD + l.options[2]);
-            } else {
-                assert!(l.options[0] > PAD + topbar::TOOLS_W);
-                assert!(l.options[1] + OPTIONS_H <= l.actions[1]);
-            }
+            assert_eq!(l.actions[0], l.options[0] + l.options[2]);
+            assert!(l.compact_copy && !l.show_history, "narrow right-side tier");
         }
     }
 
@@ -1586,21 +1738,31 @@ mod integration_tests {
         let mut s = Editor::still(shot([800, 600], 1.0), [1200.0, 900.0]);
         s.pick(Tool::Crop);
         let full = s.layout();
-        assert_eq!(full.options[3], 0.0);
-        s.draw(Phase::Down, [100.0, 80.0]);
+        assert_eq!(full.options[2], toolbar::options_width(&s));
+        assert_eq!(full.options[3], OPTIONS_H);
+        assert!(full.crop_pad > 0.0);
+        assert_eq!(s.effective_crop(), [0.0, 0.0, 800.0, 600.0]);
+        s.draw(Phase::Down, [800.0, 600.0]);
         s.draw(Phase::Move, [500.0, 280.0]);
         assert_eq!(s.layout(), full);
         assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
         s.draw(Phase::Up, [500.0, 280.0]);
-        let crop = [100.0, 80.0, 400.0, 200.0];
+        let crop = [0.0, 0.0, 500.0, 280.0];
+        assert_eq!(s.tool, Tool::Crop, "releasing stays in Crop");
+        assert_eq!(s.crop, Some(crop));
+        assert_eq!(s.layout(), full);
+        assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
+        s.apply_crop();
         assert_eq!(s.tool, Tool::Select);
         assert_eq!(s.viewport(), crop);
         let applied = s.layout();
         assert_eq!(applied.options[3], 0.0);
-        assert_eq!(&applied.image[2..], &[400.0, 200.0]);
+        assert_eq!(applied.crop_pad, 0.0);
+        assert_eq!(&applied.image[2..], &[500.0, 280.0]);
         s.pick(Tool::Crop);
         assert_eq!(s.layout(), full);
         assert_eq!(s.crop, Some(crop));
+        assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);
         s.pick(Tool::Pen);
         s.v11_override = Some(false);
         assert_eq!(s.viewport(), [0.0, 0.0, 800.0, 600.0]);

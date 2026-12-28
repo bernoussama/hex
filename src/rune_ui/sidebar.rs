@@ -2,6 +2,7 @@
 //! and the footer with the version and the update check.
 
 use rune::spacer;
+use rune_kit::{ControlSize, IconButton, IconButtonVariant};
 
 use super::*;
 
@@ -70,13 +71,14 @@ pub(super) enum Pane {
     /// Recorded calls and their settings, or the setup screen while off.
     Meetings,
     History,
-    /// Annotate (Scrawl's captures inside Hex): past annotations (or captures
-    /// when Labs › Screenshots is on) and its settings, switched in the header.
+    /// Annotate's switch, shortcut, retention, folder, transcriber, and
+    /// optional agent setup.
     #[cfg(hex_capture)]
     Annotate,
-    /// An internal destination for the Screenshots tab of Capture.
-    #[cfg(all(target_os = "macos", hex_capture))]
-    Screenshots,
+    /// Capture's screenshots, recording, shortcuts, and after-capture
+    /// settings.
+    #[cfg(hex_capture)]
+    Capture,
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
     /// its Labs toggle is on).
     VoiceFilter,
@@ -98,6 +100,8 @@ impl Pane {
         Pane::History,
         #[cfg(hex_capture)]
         Pane::Annotate,
+        #[cfg(hex_capture)]
+        Pane::Capture,
         Pane::VoiceFilter,
         Pane::HudLab,
         Pane::Activity,
@@ -120,25 +124,13 @@ impl Pane {
             Pane::VoiceFilter => caps.fun && fun::running(ui),
             #[cfg(hex_capture)]
             Pane::Annotate => ui.platform.scrawl.is_some(),
-            // Only where dev's unified capture folds into Labs › Screenshots,
-            // saved on. It reads the Lab's saved switch rather than
-            // `capture.enabled`, and needs Scrawl like Annotate does.
-            #[cfg(all(target_os = "macos", hex_capture))]
-            Pane::Screenshots => {
-                ui.platform.scrawl.is_some()
-                    && crate::labs::Feature::UnifiedCapture.card_owner()
-                        == crate::labs::Feature::Screenshots
-                    && crate::labs::Feature::Screenshots.saved_on(&ui.settings)
-            }
+            #[cfg(hex_capture)]
+            Pane::Capture => ui.platform.scrawl.is_some() && ui.settings.capture_lab_on(),
             _ => true,
         }
     }
 
     pub(super) fn header_title(self, ui: &Ui) -> &'static str {
-        #[cfg(all(target_os = "macos", hex_capture))]
-        if matches!(self, Pane::Annotate | Pane::Screenshots) && Pane::Screenshots.shown(ui) {
-            return tr("Capture");
-        }
         let _ = ui;
         self.title()
     }
@@ -153,8 +145,8 @@ impl Pane {
             Pane::Meetings => tr("Meetings"),
             #[cfg(hex_capture)]
             Pane::Annotate => tr("Annotate"),
-            #[cfg(all(target_os = "macos", hex_capture))]
-            Pane::Screenshots => tr("Screenshots"),
+            #[cfg(hex_capture)]
+            Pane::Capture => tr("Capture"),
             Pane::VoiceFilter => tr("Voice Filter"),
             Pane::HudLab => "HUD Lab",
             Pane::Activity => tr("Activity"),
@@ -174,8 +166,8 @@ impl Pane {
             Pane::Meetings => "Meetings",
             #[cfg(hex_capture)]
             Pane::Annotate => "Annotate",
-            #[cfg(all(target_os = "macos", hex_capture))]
-            Pane::Screenshots => "Screenshots",
+            #[cfg(hex_capture)]
+            Pane::Capture => "Capture",
             Pane::VoiceFilter => "Voice Filter",
             Pane::HudLab => "HUD Lab",
             Pane::Activity => "Activity",
@@ -193,8 +185,8 @@ impl Pane {
             Pane::Meetings => "nav-meetings",
             #[cfg(hex_capture)]
             Pane::Annotate => "nav-annotate",
-            #[cfg(all(target_os = "macos", hex_capture))]
-            Pane::Screenshots => "nav-screenshots",
+            #[cfg(hex_capture)]
+            Pane::Capture => "nav-capture",
             Pane::VoiceFilter => "nav-voice-filter",
             Pane::HudLab => "nav-hud-lab",
             Pane::Activity => "nav-activity",
@@ -212,8 +204,8 @@ impl Pane {
             Pane::Meetings => &MEETINGS_ICON,
             #[cfg(hex_capture)]
             Pane::Annotate => &SCRAWL_ICON,
-            #[cfg(all(target_os = "macos", hex_capture))]
-            Pane::Screenshots => &icons::CAMERA,
+            #[cfg(hex_capture)]
+            Pane::Capture => &icons::CAMERA,
             Pane::VoiceFilter => &VOICE_FILTER_ICON,
             Pane::HudLab => &HUD_LAB_ICON,
             Pane::Activity => &ACTIVITY_ICON,
@@ -234,6 +226,11 @@ const SIDEBAR_TOP: f32 = if cfg!(target_os = "macos") {
 /// top-left (macOS). AppKit's own (9, 9) crowds the window's corner.
 pub(super) const TRAFFIC_LIGHTS: (f32, f32) = (14.0, 14.0);
 
+/// Where the zoom button, the last of the three, ends: in points from the
+/// window's left edge (macOS). Anything at the top left starts after it.
+pub(super) const TRAFFIC_LIGHTS_END: f32 =
+    TRAFFIC_LIGHTS.0 + 2.0 * rune::Chrome::TRAFFIC_PITCH + rune::Chrome::TRAFFIC_LIGHT;
+
 /// From the sidebar edge to a row, and again from the row to its contents.
 pub(super) const SIDEBAR_PAD: f32 = 8.0;
 
@@ -250,14 +247,21 @@ pub(super) fn title_bar(element: El) -> El {
     }
 }
 
-/// The title bar of the content panel: the title, a view switch that stays
-/// beside it, and the pane's actions on the right, between the edges the
-/// cards and fields under it share. The title is the pane's level 1 heading.
-pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>) -> El {
+/// The title bar of the content panel: an optional back button, the title, a
+/// view switch that stays beside it, and the pane's actions on the right,
+/// between the edges the cards and fields under it share. The title is the
+/// pane's level 1 heading.
+pub(super) fn pane_header(
+    p: Paint,
+    title: &str,
+    back: Option<El>,
+    switch: Option<El>,
+    actions: Vec<El>,
+) -> El {
     // Labs › New settings window: the title and its controls stay where they
-    // are, and the 8 pt under them goes, so the first group starts closer.
+    // are, and the gap under them tightens, so the first group starts closer.
     let (h, top) = if p.rows_v2 {
-        (METRICS.header_h - 8.0, 8.0)
+        (METRICS.header_h - 4.0, 2.0)
     } else {
         (METRICS.header_h, 0.0)
     };
@@ -278,6 +282,17 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .color(tune!(p, view_ink, heading_color, p.text()))
         .shrink()
         .truncate();
+    let heading = match back {
+        Some(back) => row()
+            .key("header-heading")
+            .gap(4.0)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .child(back)
+            .child(title_el),
+        None => title_el,
+    };
     let panel_w = if p.viewport.0 > 0.0 {
         p.viewport.0 - sidebar_width(p) - 8.0
     } else {
@@ -291,7 +306,7 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
             .center_y()
             .shrink()
             .min_w(0.0)
-            .child(title_el)
+            .child(heading)
             .children(switch);
         let trailing = row()
             .key("header-actions")
@@ -318,10 +333,50 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .px(controls::page_edge(p))
         .gap(8.0)
         .center_y()
-        .child(title_el)
+        .child(heading)
         .children(switch.map(|switch| switch.ml(tune!(p, header_gap, 16.0) - 8.0)))
         .child(el().key("header-spacer").grow(1.0))
         .children(actions)
+}
+
+/// A quiet back button for a pane opened from a list inside it.
+pub(super) fn back_button(
+    p: Paint,
+    label: &str,
+    on_press: impl Fn(&mut Ui, &mut Tx) + 'static,
+) -> El {
+    IconButton::new(&rune_theme_opencode::icons::CHEVRON_LEFT)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label(label)
+        .help(label)
+        .on_press(on_press)
+        .build(p.k)
+        .key("pane-back")
+}
+
+/// Builds the active pane's header (title, optional drill-in back button,
+/// optional legacy view switch, and trailing actions).
+pub(super) fn pane_header_for(ui: &Ui, p: Paint, actions: Vec<El>) -> El {
+    let title = if ui.labs_open {
+        tr("Labs")
+    } else if ui.pane == Pane::Meetings {
+        super::meetings::header_title(ui, p)
+    } else {
+        ui.pane.header_title(ui)
+    };
+    let back = (!ui.labs_open && ui.pane == Pane::Meetings)
+        .then(|| super::meetings::header_back(ui, p))
+        .flatten();
+    let switch = if ui.labs_open {
+        super::labs::view_switch(ui, p)
+    } else {
+        match ui.pane {
+            Pane::Meetings => super::meetings::view_switch(ui, p),
+            _ => None,
+        }
+    };
+    pane_header(p, title, back, switch, actions)
 }
 
 /// The hairline under the pane header, full bleed across the panel, so
@@ -368,10 +423,18 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
         },
     );
     let whats_new = pane_slot(ui, p, Pane::WhatsNew);
-    // Labs › New settings window: Labs goes last, as in the design.
-    let mut tail = [labs_slot, whats_new];
+    // Labs › New settings window: Labs goes last, as in the design, with a
+    // gap above the tail.
+    let mut tail: Vec<El> = vec![labs_slot, whats_new];
     if p.rows_v2 {
         tail.reverse();
+        tail.insert(
+            0,
+            el().key("nav-tail-gap")
+                .h(sidebar_v2::TAIL_GAP)
+                .w_full()
+                .a11y_hidden(),
+        );
     }
     let nav = lists::source_list(col().key("nav"))
         .children(
@@ -422,22 +485,6 @@ pub(super) fn sidebar(ui: &Ui, p: Paint, cx: &Cx<Ui>) -> El {
 }
 
 fn pane_slot(ui: &Ui, p: Paint, pane: Pane) -> El {
-    #[cfg(all(target_os = "macos", hex_capture))]
-    if pane == Pane::Annotate && Pane::Screenshots.shown(ui) {
-        let selected = matches!(ui.pane, Pane::Annotate | Pane::Screenshots) && !ui.labs_open;
-        return nav_slot(
-            p,
-            "nav-capture",
-            &icons::CAMERA,
-            tr("Capture"),
-            selected,
-            move |ui, tx| {
-                if !selected {
-                    ui.select_pane(Pane::Annotate, tx);
-                }
-            },
-        );
-    }
     nav_slot(
         p,
         pane.key(),
@@ -846,16 +893,20 @@ fn nav_slot(
         (METRICS.nav_h, SIDEBAR_PAD, 8.0, p.k.radius.md)
     };
     let radius = tune!(p, nav_radius, corner, radius);
-    let lead = if v2 {
-        sidebar_v2::tile(p, key, glyph).key("icon")
-    } else {
-        icon(glyph, METRICS.icon)
-            .key("icon")
-            .color(if on { c.icon_accent } else { c.icon_muted })
-            .a11y_hidden()
-    };
+    // Labs › New settings window keeps the plain outline icon, lit in the
+    // base ink when selected.
+    let lead = icon(glyph, METRICS.icon)
+        .key("icon")
+        .color(match (v2, on) {
+            (true, true) => c.text_base,
+            (true, false) => c.icon_muted,
+            (false, true) => c.icon_accent,
+            (false, false) => c.icon_muted,
+        })
+        .a11y_hidden();
     let (font, ink) = match (v2, on) {
-        (true, _) => (p.row_title(), p.text()),
+        (true, true) => (p.k.ty.ui_medium.lh(16.0), c.text_base),
+        (true, false) => (p.k.ty.ui, c.text_muted),
         (false, true) => (p.item_title(true), p.text()),
         (false, false) => (p.item_title(false), p.muted()),
     };
@@ -897,7 +948,7 @@ fn nav_slot(
     col()
         .key(format!("{key}-slot"))
         .role("none")
-        .py(if v2 { 0.0 } else { NAV_ROW_GAP / 2.0 })
+        .py(NAV_ROW_GAP / 2.0)
         .hover_group()
         .press_on_down()
         .on_press(press)

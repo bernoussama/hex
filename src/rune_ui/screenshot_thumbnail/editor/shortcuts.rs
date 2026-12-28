@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::marks::Tool;
 use super::style::{FONT_SIZES, Style, WIDTHS};
-use super::{Editor, cancel_talking};
+use super::{Editor, Listen, cancel_talking};
 
 pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.on {
@@ -14,6 +14,13 @@ pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
     #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
     if s.recording.is_some() && s.clip.is_some() {
+        if is_close_shortcut(key) {
+            if s.ready_to_close() {
+                tx.blur();
+                s.close(tx);
+            }
+            return true;
+        }
         return s.recording_key(key, tx);
     }
     tx.animated();
@@ -89,7 +96,7 @@ pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
             cancel_talking();
         } else if s.selected_image.is_some() {
             s.select_mark(None);
-        } else {
+        } else if !s.export_busy() {
             s.close(tx);
         }
         return true;
@@ -98,6 +105,30 @@ pub(super) fn on_key(s: &mut Editor, key: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 impl Editor {
+    /// Whether the editor can close from a shortcut right now: no dictation,
+    /// save panel, export, field or drag is still in flight.
+    fn ready_to_close(&self) -> bool {
+        #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+        let recording_ready = self
+            .recording
+            .as_ref()
+            .is_none_or(|rec| !rec.blocking_close() && self.send.is_none());
+        #[cfg(not(any(target_os = "macos", all(test, target_os = "linux"))))]
+        let recording_ready = true;
+        self.on
+            && self.listen == Listen::Idle
+            && self.saving.is_none()
+            && self.exporting.is_none()
+            && !self.export_in_flight
+            && self.typing.is_none()
+            && !self.note_open()
+            && self.gesture.is_none()
+            && self.cropping.is_none()
+            && self.image_drag.is_none()
+            && self.pending_image_click.is_none()
+            && recording_ready
+    }
+
     fn command_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         if key.is_command('z') {
             if self.v11() || self.clip.is_some() {
@@ -118,6 +149,10 @@ impl Editor {
             self.deliver(super::Out::Copy, tx);
         } else if key.is_command('s') {
             self.choose_save(tx);
+        } else if is_close_shortcut(key) {
+            if self.ready_to_close() {
+                self.close(tx);
+            }
         } else {
             return false;
         }
@@ -215,6 +250,10 @@ impl Editor {
                 self.cancel_gesture();
                 return true;
             }
+            if self.tool == Tool::Crop {
+                self.apply_crop();
+                return true;
+            }
             let had_image_work = self.image_drag.is_some() || self.pending_image_click.is_some();
             self.cancel_image_drag();
             let had_selection = self.selected_image.is_some() || self.selected_index().is_some();
@@ -229,6 +268,10 @@ impl Editor {
             return false;
         }
         if self.gesture.is_some() || self.cropping.is_some() {
+            return true;
+        }
+        if self.tool == Tool::Crop && key.key == Key::Enter {
+            self.apply_crop();
             return true;
         }
         if key.is_command('z') {
@@ -310,6 +353,25 @@ impl Editor {
             return true;
         }
         false
+    }
+}
+
+/// Cmd+W on macOS, Ctrl+W elsewhere: Rune reports a command chord as
+/// `Key::Command('w')`, and some hosts may forward it as command-modified text.
+fn is_close_shortcut(key: &KeyEvent) -> bool {
+    if key.mods.alt {
+        return false;
+    }
+    if key.is_command('w') {
+        return !cfg!(target_os = "macos") || !key.mods.ctrl;
+    }
+    if !matches!(&key.key, Key::Text(text) if text.eq_ignore_ascii_case("w")) {
+        return false;
+    }
+    if cfg!(target_os = "macos") {
+        key.mods.cmd && !key.mods.ctrl
+    } else {
+        key.mods.cmd || key.mods.ctrl
     }
 }
 
@@ -402,13 +464,29 @@ mod tests {
     #[test]
     fn tool_keys_leave_text_search_and_drags_alone() {
         let mut editor = Editor::still(shot([64, 48], 1.0), [960.0, 640.0]);
+        assert!(!editor.arrow_comment(), "arrow comments default off");
         editor.pick(Tool::Arrow);
         editor.draw(Phase::Down, [4.0, 4.0]);
         assert!(press(&mut editor, "c", Mods::NONE));
         assert_eq!(editor.tool, Tool::Arrow, "drawing keeps its tool");
         editor.draw(Phase::Up, [24.0, 20.0]);
         assert_eq!(editor.marks.len(), 1);
-        assert!(editor.note_open(), "an arrow opens its comment field");
+        assert!(
+            !editor.note_open(),
+            "an arrow waits for the toggle or a double-click"
+        );
+
+        editor.pick(Tool::Arrow);
+        editor.set_arrow_comment(true);
+        editor.draw(Phase::Down, [4.0, 28.0]);
+        editor.draw(Phase::Move, [24.0, 40.0]);
+        editor.draw(Phase::Up, [24.0, 40.0]);
+        assert_eq!(editor.marks.len(), 2);
+        assert!(
+            editor.note_open(),
+            "the arrow comment toggle opens its comment field"
+        );
+        editor.close_note(false);
 
         editor.pick(Tool::Text);
         editor.start_text([0.0, 0.0], None);
@@ -659,32 +737,212 @@ mod tests {
     fn crop_shortcut_undo_redo_and_reentry_use_the_viewport() {
         let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
         assert!(press(&mut editor, "c", Mods::NONE));
-        editor.draw(Phase::Down, [100.0, 80.0]);
+        editor.draw(Phase::Down, [800.0, 600.0]);
         editor.draw(Phase::Move, [500.0, 380.0]);
         editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.tool, Tool::Crop, "releasing stays in Crop");
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
+
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
         assert_eq!(editor.tool, Tool::Select);
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
 
         assert!(cmd(&mut editor, false));
         assert_eq!(editor.crop, None);
         assert_eq!(editor.tool, Tool::Select);
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
         assert!(cmd(&mut editor, true));
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-        assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
 
         assert!(press(&mut editor, "c", Mods::NONE));
         assert_eq!(editor.tool, Tool::Crop);
         assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-        editor.draw(Phase::Down, [60.0, 60.0]);
-        editor.draw(Phase::Up, [60.0, 60.0]);
-        assert_eq!(editor.crop, None);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        // Interior pan, then Escape leaves Crop and a second Escape closes.
+        editor.draw(Phase::Down, [250.0, 190.0]);
+        editor.draw(Phase::Move, [300.0, 240.0]);
+        editor.draw(Phase::Up, [300.0, 240.0]);
+        assert_eq!(editor.crop, Some([50.0, 50.0, 500.0, 380.0]));
         assert_eq!(editor.tool, Tool::Crop);
-        assert_eq!(editor.viewport(), [0.0, 0.0, 800.0, 600.0]);
         assert!(cmd(&mut editor, false));
-        assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.tool, Tool::Crop);
+
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(editor.on);
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
+    }
+
+    #[test]
+    fn crop_escape_restores_drag_and_exits_before_closing_and_enter_applies() {
+        let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+        assert!(press(&mut editor, "c", Mods::NONE));
+        editor.draw(Phase::Down, [800.0, 600.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        let history = editor.undo_stack.len();
+
+        // Escape during a handle drag restores the pre-drag crop, staying in Crop.
+        editor.draw(Phase::Down, [500.0, 380.0]);
+        editor.draw(Phase::Move, [400.0, 300.0]);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 400.0, 300.0]));
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(editor.on);
+        assert!(editor.gesture.is_none());
+        assert_eq!(editor.tool, Tool::Crop);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.undo_stack.len(), history);
+
+        // An idle Escape exits Crop for Select first, then the next closes.
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(editor.on);
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Escape, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(!editor.on);
+
+        // Enter applies Crop without closing the editor.
+        let mut editor = Editor::still(shot([800, 600], 2.0), [1470.0, 956.0]);
+        assert!(press(&mut editor, "c", Mods::NONE));
+        editor.draw(Phase::Down, [800.0, 600.0]);
+        editor.draw(Phase::Move, [500.0, 380.0]);
+        editor.draw(Phase::Up, [500.0, 380.0]);
+        assert!(on_key(
+            &mut editor,
+            &key(Key::Enter, Mods::NONE),
+            &mut Tx::default()
+        ));
+        assert!(editor.on, "Enter applies Crop, it does not close");
+        assert_eq!(editor.tool, Tool::Select);
+        assert_eq!(editor.crop, Some([0.0, 0.0, 500.0, 380.0]));
+        assert_eq!(editor.viewport(), [0.0, 0.0, 500.0, 380.0]);
+    }
+
+    #[test]
+    fn close_shortcut_closes_the_editor_unless_busy() {
+        let close = key(Key::Command('w'), Mods::CMD);
+        let mut tx = Tx::default();
+        let mut editor = Editor::still(shot([200, 120], 2.0), [960.0, 640.0]);
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(!editor.on, "Cmd+W / Ctrl+W closes the editor");
+
+        // An active dictation blocks closing.
+        let mut editor = Editor::still(shot([200, 120], 2.0), [960.0, 640.0]);
+        editor.listen = super::super::Listen::Recording;
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(editor.on, "an active dictation blocks closing");
+        assert_eq!(editor.listen, super::super::Listen::Recording);
+        assert!(editor.cancel_listening());
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(!editor.on);
+
+        // An export or save panel blocks closing too.
+        let mut editor = Editor::still(shot([200, 120], 2.0), [960.0, 640.0]);
+        editor.exporting = Some((super::super::Pressed::Copy, 0.5));
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(editor.on, "an export blocks closing");
+        editor.exporting = None;
+        editor.export_in_flight = true;
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(editor.on, "an in-flight export blocks closing");
+        editor.export_in_flight = false;
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(!editor.on);
+
+        // Option+Cmd+W is not the close chord.
+        let mut editor = Editor::still(shot([200, 120], 2.0), [960.0, 640.0]);
+        let alt_close = key(
+            Key::Command('w'),
+            Mods {
+                alt: true,
+                ..Mods::CMD
+            },
+        );
+        assert!(!on_key(&mut editor, &alt_close, &mut tx));
+        assert!(editor.on, "Option+Cmd+W leaves the editor open");
+    }
+
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    fn recording_editor() -> Editor {
+        let mut clip = super::super::Clip::new(
+            "Example.mp4".into(),
+            4_500,
+            vec![(0, super::super::tests::shot([88, 46], 1.0))],
+            Vec::new(),
+        );
+        clip.pixels = [880, 460];
+        let mut editor = Editor::default();
+        editor.load_clip(clip, [960.0, 640.0]);
+        editor.start_recording_editor();
+        editor
+    }
+
+    #[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+    #[test]
+    fn recording_close_shortcut_waits_for_rename_and_panels() {
+        let close = key(Key::Command('w'), Mods::CMD);
+        let mut tx = Tx::default();
+
+        let mut editor = recording_editor();
+        assert!(editor.recording.is_some());
+        editor.send = Some(SendList {
+            query: String::new(),
+            sessions: Sessions::Loading,
+            selected: 0,
+        });
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(editor.on, "a recording send panel blocks closing");
+        editor.send = None;
+        assert!(on_key(&mut editor, &close, &mut tx));
+        assert!(!editor.on, "the shortcut closes once the panel is gone");
+
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            recording_editor(),
+            super::super::view::view,
+            (960.0, 640.0),
+            rune::Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.click("recording-name");
+        rt.frame(0.0);
+        assert!(rt.state.recording.as_ref().unwrap().rename.editing());
+        assert!(on_key(&mut rt.state, &close, &mut tx));
+        assert!(rt.state.on, "Cmd+W does not close while renaming");
+        rt.update(|s: &mut Editor, _| {
+            s.recording.as_mut().unwrap().rename = Default::default();
+        });
+        assert!(on_key(&mut rt.state, &close, &mut tx));
+        assert!(!rt.state.on);
     }
 
     #[test]

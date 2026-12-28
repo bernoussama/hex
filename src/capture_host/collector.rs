@@ -45,6 +45,11 @@ pub(super) fn collect(
     hud_start: Option<SyncSender<bool>>,
 ) {
     let bundle = bundle.to_path_buf();
+    let phone = start
+        .as_ref()
+        .is_ok_and(|start| matches!(&start.target, scrawl_capture::capture::Target::Phone { .. }));
+    let remote_annotate = !clip && !phone && crate::app_settings::runtime_annotate_enabled();
+    let cancel_bridge = bridge_cancel(&words_cancel);
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let started = engine.start(start);
@@ -75,7 +80,7 @@ pub(super) fn collect(
     } else {
         Timeline::new(t0, bundle.join("audio.wav"))
     };
-    if !clip && !silent {
+    if !clip && !silent && !remote_annotate {
         timeline.roll_words(words_cancel);
     }
     // A Screenshots recording goes to its card, never the router.
@@ -124,6 +129,10 @@ pub(super) fn collect(
         }) => {
             // The screen stops now, not when the finisher gets to it.
             let mut capture = capture.stop();
+            capture.set_transcriber(Arc::new(
+                ChosenTranscriber::default()
+                    .with_annotate(!clip && !phone, Arc::clone(&cancel_bridge.cancel)),
+            ));
             let hud_finish = hud.and_then(hud::HudPendingEnd::finish);
             // Stop-time context (current tab, terminal directory) is fresher, but only for
             // the app the capture began on: a popup that took the front and closed again
@@ -159,8 +168,8 @@ pub(super) fn collect(
                     return;
                 }
                 Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
-                    tracing::warn!("no room to write the capture; discarding it");
-                    job.capture.cancel();
+                    discard_finished(bundle, job, outcomes);
+                    return;
                 }
             }
         }
@@ -181,10 +190,124 @@ pub(super) fn collect(
     lock(outcomes).settle(bundle, CaptureEnd::Cancelled);
 }
 
+/// A stopped capture that could not be queued for writing: cancel it, settle
+/// a visible failure, and close any HUD Processing pill that owned it.
+fn discard_finished(bundle: PathBuf, job: FinishJob, outcomes: &SharedOutcomes) {
+    tracing::warn!("no room to write the capture; discarding it");
+    job.capture.cancel();
+    if let Some(hud_finish) = job.hud_finish {
+        hud_finish.discard_camera();
+    }
+    lock(outcomes).settle(
+        bundle.clone(),
+        CaptureEnd::Failed("no room to write the capture".into()),
+    );
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if let Some(session_id) = crate::capture_host::hud::session_for_bundle(&bundle) {
+        crate::screenshots::hud::delivery_finished(
+            session_id,
+            Err(
+                crate::rune_ui::capture_capsule::hud::contract::HudError::new(
+                    "finish_failed",
+                    "Could not finish the recording",
+                ),
+            ),
+        );
+    }
+}
+
+/// Owns a capture's cancel bridge watcher. Dropping it stops and joins the
+/// watcher thread without setting the remote cancel flag, so a finished
+/// capture never leaks a 10 ms polling thread for its transcriber's lifetime.
+struct CancelBridge {
+    cancel: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for CancelBridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Bridges transcribe.cpp's cooperative cancellation into the shared flag
+/// remote transcription reads; the watcher exits once the token cancels or
+/// the returned bridge drops (including on `Finish`).
+fn bridge_cancel(token: &transcribe_cpp::CancelToken) -> CancelBridge {
+    let cancel = Arc::new(AtomicBool::new(token.is_cancelled()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let weak = Arc::downgrade(&cancel);
+    let stop_watch = Arc::clone(&stop);
+    let token = token.clone();
+    let thread = match thread::Builder::new()
+        .name("capture-cancel".into())
+        .spawn(move || {
+            while !stop_watch.load(Ordering::Acquire) {
+                if token.is_cancelled() {
+                    if let Some(flag) = weak.upgrade() {
+                        flag.store(true, Ordering::Release);
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }) {
+        Ok(thread) => Some(thread),
+        Err(error) => {
+            tracing::warn!(%error, "could not start the capture cancel bridge");
+            None
+        }
+    };
+    CancelBridge {
+        cancel,
+        stop,
+        thread,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use scrawl_capture::capture::RouteContext;
+
+    struct CancellingSealed(Arc<AtomicBool>);
+
+    impl Sealed for CancellingSealed {
+        fn cancel(self: Box<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+
+        fn finish(self: Box<Self>, _: Option<RecordedAudio>) -> anyhow::Result<Written> {
+            unreachable!("a discarded finish is never written")
+        }
+    }
+
+    #[test]
+    fn a_finish_that_cannot_be_queued_settles_failed_and_cancels_the_capture() {
+        let outcomes = SharedOutcomes::default();
+        let bundle = PathBuf::from("/tmp/unsendable-finish.scrawl");
+        let (look, look_rx) = mpsc::sync_channel(1);
+        drop(look);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let job = FinishJob {
+            bundle: bundle.clone(),
+            capture: Box::new(CancellingSealed(Arc::clone(&cancelled))),
+            audio: None,
+            look: look_rx,
+            hud_finish: None,
+        };
+        discard_finished(bundle.clone(), job, &outcomes);
+        assert!(cancelled.load(Ordering::SeqCst));
+        let outcomes = lock(&outcomes);
+        let last = outcomes.last.as_ref().expect("failed outcome settled");
+        assert_eq!(last.bundle, bundle);
+        assert_eq!(last.stage, Stage::Failed);
+        assert_eq!(last.error.as_deref(), Some("no room to write the capture"));
+    }
 
     fn context(front: Option<&str>, pid: Option<i32>) -> RouteContext {
         RouteContext {

@@ -7,8 +7,8 @@ use rune::{ClipboardContent, ClipboardImage, Key, KeyEvent, Mods, Phase, Tx};
 
 use super::export::Export;
 use super::image_layer::{
-    Corner, DecodedImage, composite_all_images, decode_png_bytes, hit_corner, initial_rect,
-    is_image_path, move_rect, resize_rect,
+    Corner, DecodedImage, build_image_mark, build_image_mark_with_cache, composite_all_images,
+    decode_png_bytes, hit_corner, initial_rect, is_image_path, move_rect, resize_rect,
 };
 use super::marks::{self, Mark, Tool};
 use super::style::Style;
@@ -79,6 +79,104 @@ fn decoded_solid(width: u32, height: u32, rgba: [u8; 4]) -> DecodedImage {
         height,
         rgba: rgba.repeat((width * height) as usize),
     }
+}
+
+#[test]
+fn build_image_mark_accepts_a_shared_cache_and_warms_the_image() {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let shared = build_image_mark_with_cache(
+        7,
+        [10.0, 20.0, 24.0, 16.0],
+        decoded_solid(24, 16, [10, 20, 30, 255]),
+        Some(&cache),
+    )
+    .unwrap();
+    assert_eq!(shared.id, 7);
+    assert_eq!(shared.rect, [10.0, 20.0, 24.0, 16.0]);
+    assert_eq!(shared.source_size, [24, 16]);
+    assert_eq!(shared.rgba.as_slice(), [10, 20, 30, 255].repeat(24 * 16));
+    assert_eq!(shared.image.wait().unwrap(), [24, 16]);
+
+    // Without a shared cache the fallback still decodes and warms the image.
+    let local =
+        build_image_mark(8, [0.0, 0.0, 4.0, 4.0], decoded_solid(4, 4, [1, 2, 3, 4])).unwrap();
+    assert_eq!(local.source_size, [4, 4]);
+    assert_eq!(local.image.wait().unwrap(), [4, 4]);
+}
+
+#[test]
+fn image_layers_interleave_with_ink_in_shared_mark_order() {
+    let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
+    let first = editor
+        .insert_decoded_image(
+            decoded_solid(120, 80, [255, 0, 0, 255]),
+            Some([200.0, 180.0]),
+        )
+        .unwrap();
+    editor.image_mark_mut(first).unwrap().rect = [100.0, 100.0, 120.0, 80.0];
+
+    // Ink drawn after the first image sits above it in the shared mark stack.
+    editor.commit_mark(ink(
+        Tool::Box,
+        [[120.0, 110.0], [200.0, 160.0]],
+        Style::default(),
+    ));
+    assert!(matches!(&editor.marks[0], Mark::Image(image) if image.id == first));
+    assert!(matches!(editor.marks[1], Mark::Ink(_)));
+
+    // A later image lands above both the ink and the first image.
+    let second = editor
+        .insert_decoded_image(
+            decoded_solid(120, 80, [0, 255, 0, 255]),
+            Some([240.0, 220.0]),
+        )
+        .unwrap();
+    editor.image_mark_mut(second).unwrap().rect = [140.0, 120.0, 120.0, 80.0];
+    assert_eq!(editor.marks.len(), 3);
+    assert!(matches!(&editor.marks[2], Mark::Image(image) if image.id == second));
+    assert_eq!(editor.image_at([150.0, 130.0]), Some(second));
+
+    // Bringing the first image to the front moves it above the ink and second image.
+    assert!(editor.bring_image_to_front(first));
+    assert!(matches!(&editor.marks[0], Mark::Ink(_)));
+    assert!(matches!(&editor.marks[1], Mark::Image(image) if image.id == second));
+    assert!(matches!(&editor.marks[2], Mark::Image(image) if image.id == first));
+    assert_eq!(editor.image_at([150.0, 130.0]), Some(first));
+}
+
+#[test]
+fn composite_all_images_respects_stack_order_around_interleaved_ink() {
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let red = build_image_mark_with_cache(
+        1,
+        [0.0, 0.0, 20.0, 40.0],
+        decoded_solid(20, 40, [240, 20, 20, 255]),
+        Some(&cache),
+    )
+    .unwrap();
+    let green = build_image_mark_with_cache(
+        2,
+        [10.0, 0.0, 20.0, 40.0],
+        decoded_solid(20, 40, [20, 220, 20, 255]),
+        Some(&cache),
+    )
+    .unwrap();
+    let marks = vec![
+        Mark::Image(red),
+        ink(Tool::Box, [[0.0, 0.0], [5.0, 5.0]], Style::default()),
+        Mark::Image(green),
+    ];
+
+    let base = [10u8, 20, 40, 255].repeat(40 * 40);
+    let out = composite_all_images(&base, [40, 40], [0, 0, 40, 40], &marks);
+    let pixel = |x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * 40 + x) * 4) as usize;
+        [out[i], out[i + 1], out[i + 2], out[i + 3]]
+    };
+
+    assert_eq!(pixel(5, 10), [240, 20, 20, 255], "red only");
+    assert_eq!(pixel(25, 10), [20, 220, 20, 255], "green over base");
+    assert_eq!(pixel(15, 10), [20, 220, 20, 255], "green over red");
 }
 
 fn cmd(c: char, shift: bool) -> KeyEvent {
@@ -450,6 +548,27 @@ fn full_resolution_export_composites_stacked_and_resized_images_at_exact_coordin
 }
 
 #[test]
+fn paste_without_a_drop_point_centers_inside_a_cropped_viewport() {
+    let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
+    editor.crop = Some([500.0, 400.0, 200.0, 120.0]);
+    let png = solid_png(200, 100, [20, 180, 90, 255]);
+    let content =
+        ClipboardContent::default().with_image(ClipboardImage::from_png(png.as_slice()).unwrap());
+    let mut tx = Tx::default();
+    editor.handle_clipboard(&content, &mut tx);
+    let Mark::Image(layer) = &editor.marks[0] else {
+        panic!("expected pasted image layer");
+    };
+    let [x, y, w, h] = layer.rect;
+    assert!(
+        x >= 500.0 && y >= 400.0 && x + w <= 700.0 && y + h <= 520.0,
+        "pasted image stays inside the cropped viewport: {:?}",
+        layer.rect
+    );
+    assert_eq!(layer.rect, [530.0, 425.0, 140.0, 70.0]);
+}
+
+#[test]
 fn initial_rect_clamps_huge_images_and_grows_tiny_ones_while_keeping_aspect() {
     let huge = initial_rect([1000, 800], [4000, 2000], None, &[], 1.0);
     assert!(huge[2] <= 700.0 && huge[3] <= 560.0);
@@ -522,11 +641,13 @@ fn cropped_viewport_translates_pointer_and_drop_coordinates_to_shot_pixels() {
 
     let mut editor = Editor::still(shot([800, 600], 1.0), [1200.0, 800.0]);
     editor.pick(Tool::Crop);
-    editor.draw(Phase::Down, [100.0, 80.0]);
-    editor.draw(Phase::Move, [500.0, 380.0]);
-    editor.draw(Phase::Up, [500.0, 380.0]);
-    assert_eq!(editor.crop, Some([100.0, 80.0, 400.0, 300.0]));
-    assert_eq!(editor.viewport(), [100.0, 80.0, 400.0, 300.0]);
+    editor.draw(Phase::Down, [0.0, 0.0]);
+    editor.draw(Phase::Move, [100.0, 80.0]);
+    editor.draw(Phase::Up, [100.0, 80.0]);
+    assert_eq!(editor.crop, Some([100.0, 80.0, 700.0, 520.0]));
+    assert_eq!(editor.tool, Tool::Crop);
+    editor.apply_crop();
+    assert_eq!(editor.viewport(), [100.0, 80.0, 700.0, 520.0]);
 
     let id = editor
         .insert_decoded_image(

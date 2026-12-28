@@ -21,13 +21,14 @@ use serde::{Deserialize, Serialize};
 pub mod annotations;
 pub mod captures;
 mod deferred;
-#[cfg(target_os = "macos")]
+#[cfg(hex_capture)]
 pub(crate) mod paste_source;
 mod persistence;
 pub mod playback;
 pub mod recordings;
 pub mod stats;
-#[cfg(all(target_os = "macos", hex_capture))]
+#[cfg(hex_capture)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod timeline;
 pub mod usage;
 pub mod versions;
@@ -301,9 +302,9 @@ pub fn read_snapshot(path: &std::path::Path) -> io::Result<Vec<HistoryEntry>> {
 
 /// Owner-only bounded history store. Entries are held oldest-first.
 pub struct HistoryStore {
-    #[cfg(all(target_os = "macos", hex_capture))]
+    #[cfg(hex_capture)]
     cancel_generation: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(hex_capture)]
     recovery: Option<paste_source::Recovery>,
     path: PathBuf,
     /// Labs › Keep recordings' audio, one file per entry.
@@ -311,6 +312,9 @@ pub struct HistoryStore {
     /// Labs › Dictation stats' daily rollup, beside the store.
     usage: PathBuf,
     recording_cap: u64,
+    /// How many entries may keep their recording (Labs › Keep recordings'
+    /// `labs.dictation_audio_max_count`), read at each prune.
+    recording_count_cap: fn() -> Option<usize>,
     /// Copy-on-write with `disk_entries` and in-flight save snapshots so loading
     /// and snapshotting do not duplicate up to 16 MiB of retained history.
     entries: std::sync::Arc<Vec<HistoryEntry>>,
@@ -344,13 +348,14 @@ fn file_state(path: &std::path::Path) -> Option<(SystemTime, u64)> {
 impl HistoryStore {
     pub(super) fn empty(path: PathBuf, retention: HistoryRetention) -> Self {
         Self {
-            #[cfg(all(target_os = "macos", hex_capture))]
+            #[cfg(hex_capture)]
             cancel_generation: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(hex_capture)]
             recovery: None,
             recordings: recordings::directory(&path),
             usage: usage::path(&path),
             recording_cap: recordings::MAX_RECORDING_BYTES,
+            recording_count_cap: crate::labs::dictation_audio_max_count,
             path,
             entries: Default::default(),
             next_id: 1,
@@ -574,7 +579,7 @@ impl HistoryStore {
         if yearly && !self.defer_saves {
             self.note_usage(seed, now_ms, words, audio_ms);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(hex_capture)]
         if self
             .entries
             .last()
@@ -747,11 +752,11 @@ impl HistoryStore {
     /// Delete every entry, and the Labs › Dictation stats rollup with them. A
     /// failed save keeps the entries, so the clear can be retried.
     pub fn clear(&mut self) -> io::Result<()> {
-        #[cfg(all(target_os = "macos", hex_capture))]
+        #[cfg(hex_capture)]
         {
             self.cancel_generation += 1;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(hex_capture)]
         {
             self.recovery = None;
         }
@@ -779,11 +784,11 @@ impl HistoryStore {
             return Ok(());
         }
         self.retention = retention;
-        #[cfg(all(target_os = "macos", hex_capture))]
+        #[cfg(hex_capture)]
         {
             self.cancel_generation += 1;
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(hex_capture)]
         if retention.is_off() {
             self.recovery = None;
         }
@@ -937,6 +942,27 @@ impl HistoryStore {
                     entry.recording_bytes = 0;
                     changed = true;
                 }
+            }
+        }
+        // Past the count limit too; entries without audio take no slot.
+        if let Some(cap) = (self.recording_count_cap)() {
+            let kept = self
+                .entries
+                .iter()
+                .filter(|entry| entry.has_recording())
+                .count();
+            if kept > cap {
+                let mut excess = kept - cap;
+                for entry in self.entries_mut() {
+                    if excess == 0 {
+                        break;
+                    }
+                    if entry.has_recording() {
+                        entry.recording_bytes = 0;
+                        excess -= 1;
+                    }
+                }
+                changed = true;
             }
         }
         self.prune_pending |= changed;
@@ -1219,6 +1245,28 @@ mod tests {
         assert!(!store.entry(first).unwrap().has_recording());
         assert!(store.entry(second).unwrap().has_recording());
         assert!(store.entry(third).unwrap().has_recording());
+        assert_eq!(recording_ids(&path), [second, third]);
+    }
+
+    #[test]
+    fn the_recordings_count_limit_drops_the_oldest_audio_but_keeps_the_text() {
+        let path = temp_path("recording-count");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Forever, 0);
+        store.recording_count_cap = || Some(2);
+        let first = store.record(recorded("first"), 1_000).unwrap().unwrap();
+        let second = store.record(recorded("second"), 2_000).unwrap().unwrap();
+        let text_only = store.record(draft("typed"), 2_500).unwrap().unwrap();
+        let third = store.record(recorded("third"), 3_000).unwrap().unwrap();
+
+        assert_eq!(store.len(), 4, "every entry keeps its text");
+        assert!(!store.entry(first).unwrap().has_recording());
+        assert!(store.entry(second).unwrap().has_recording());
+        assert!(!store.entry(text_only).unwrap().has_recording());
+        assert!(store.entry(third).unwrap().has_recording());
+        assert_eq!(recording_ids(&path), [second, third]);
+        drop(store);
+        let reopened = HistoryStore::open(path.clone(), HistoryRetention::Forever, 4_000);
+        assert_eq!(reopened.len(), 4, "the text survives reopening");
         assert_eq!(recording_ids(&path), [second, third]);
     }
 

@@ -134,6 +134,38 @@ fn open_starts_with_visible_tiles_effects_off_and_audio_only_preview() {
 }
 
 #[test]
+fn showing_and_enabling_hidden_shortcuts_applies_to_the_current_take() {
+    let settings = HudSettings {
+        show_shortcuts: false,
+        ..HudSettings::default()
+    };
+    let (mut controller, _) = setup(
+        settings,
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let show_shortcuts = controller.handle_action(HudAction::ShowShortcuts(true), T0);
+    assert!(show_shortcuts.commands.is_empty());
+    assert!(show_shortcuts.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Persist(HudPreference::ShowShortcuts(true))
+    )));
+    assert!(controller.snapshot().unwrap().visibility.show_shortcuts);
+    assert!(!controller.snapshot().unwrap().effects.keys);
+
+    let enable_keys = controller.handle_action(HudAction::Keystrokes(true), T0);
+    assert!(enable_keys.is_empty());
+    let (start, _) = start_recording(&mut controller, T0);
+    let HudCommandBody::Start(spec) = &start.body else {
+        panic!("expected Start body");
+    };
+    assert!(!spec.clicks);
+    assert!(spec.keys);
+}
+
+#[test]
 fn start_emits_stop_preview_then_start_with_only_enabled_effects_and_camera_off() {
     let (mut controller, _) = setup(
         HudSettings::default(),
@@ -287,6 +319,66 @@ fn start_validates_selection_rejects_unavailable_camera_and_handles_failed_start
     );
     assert!(stale.is_empty());
     assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Setup);
+}
+
+#[test]
+fn start_timeout_emits_discard_for_the_timed_out_epoch() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let out = controller.handle_action(HudAction::Start, T0);
+    let start = command(&out, HudCommandKind::Start).clone();
+    let out = controller.expire(T0 + COMMAND_TIMEOUT_NS);
+    let discard = out
+        .commands
+        .iter()
+        .find(|command| command.kind() == HudCommandKind::Discard)
+        .expect("Start timeout must cancel the engine take");
+    assert_eq!(discard.session_id, start.session_id);
+    assert_eq!(discard.generation, start.generation);
+    assert_ne!(discard.cmd_id, start.cmd_id);
+    let preview = command(&out, HudCommandKind::Preview);
+    assert_eq!(preview.session_id, start.session_id);
+    assert!(preview.generation > start.generation);
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Setup);
+    assert_eq!(snapshot.status, Some(ERR_COMMAND_TIMEOUT));
+    assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Preview);
+    let late = controller.handle_ack(
+        ok(
+            &start,
+            HudAckBody::Started {
+                start_host_ns: START_NS,
+            },
+        ),
+        T0 + COMMAND_TIMEOUT_NS + 1,
+    );
+    assert!(late.is_empty());
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Setup);
+
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let out = controller.handle_action(HudAction::Start, T0);
+    let start = command(&out, HudCommandKind::Start).clone();
+    let _ = controller.set_enabled(false, T0);
+    let out = controller.expire(T0 + COMMAND_TIMEOUT_NS);
+    assert!(controller.snapshot().is_none());
+    let discard = out
+        .commands
+        .iter()
+        .find(|command| command.kind() == HudCommandKind::Discard)
+        .expect("timed out Start still cancels when the HUD closes");
+    assert_eq!(discard.session_id, start.session_id);
+    assert_eq!(discard.generation, start.generation);
 }
 
 #[test]

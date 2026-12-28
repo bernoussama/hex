@@ -1,31 +1,25 @@
 //! Direct shortcuts, picker preferences and independent still and movie outputs.
 use super::*;
-use crate::app_settings::{
-    ScreenshotCorner, ScreenshotDestination, ScreenshotSettings, ScreenshotToolbar,
-};
+use crate::app_settings::{ScreenshotCorner, ScreenshotStackOrder, ScreenshotToolbar};
+use crate::rune_ui::controls::value_button;
 use crate::rune_ui::{settings, shortcut_rule};
 
 pub(super) fn shortcut(ui: &Ui, p: Paint, key: &str, title: &str, target: ShortcutTarget) -> El {
     let slot = shortcut_rule::slot_of(target);
-    let mut control = row()
-        .key("control")
-        .gap(4.0)
-        .center_y()
-        .child(keys_button(ui, p, target));
+    let mut control = row().key("control").gap(4.0).center_y();
     let mut description = None;
     if let Some(binding) = slot.get(&ui.settings) {
         if ui.settings.hotkey_in_use(slot, binding) {
             description = Some(tr("Already in use"));
         }
-        control = control.child(icon_button(
+        control = control.child(clear_shortcut_button(
             p,
             &format!("clear-{key}"),
-            &rune_theme_opencode::icons::TRASH,
-            tr("Clear shortcut"),
             move |ui| settings::erase(ui, target),
         ));
     }
-    setting_row(p, key, title, description, control)
+    control = control.child(keys_button(ui, p, target));
+    setting_row(p, key, title, description, control).hover_group()
 }
 
 pub(super) fn choice<T: Copy + Eq + 'static, const N: usize>(
@@ -118,119 +112,36 @@ pub(super) fn corner(ui: &Ui, p: Paint) -> El {
     )
 }
 
+pub(super) fn stack_order(ui: &Ui, p: Paint) -> El {
+    let s = &ui.settings.screenshots;
+    choice(
+        p,
+        "screenshot-stack-order",
+        tr("Stack order"),
+        s.stack_order,
+        ScreenshotStackOrder::ALL.map(|v| (v, v.id(), tr(v.label_for_corner(s.stack_corner)))),
+        |ui, v| {
+            ui.update(|settings| settings.screenshots.stack_order = v);
+        },
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Media {
     Still,
     Movie,
 }
 
-/// A switch or a menu can remove the last usable action. Reject the edit
-/// before saving so the control keeps showing the working configuration.
-fn output(ui: &mut Ui, media: Media, change: impl FnOnce(&mut ScreenshotSettings)) {
-    let mut s = ui.settings.screenshots.clone();
-    change(&mut s);
-    let usable = match media {
-        Media::Still => {
-            s.save_file
-                || s.copy_file
-                || s.quick_access
-                || s.destination != ScreenshotDestination::None
-        }
-        Media::Movie => {
-            s.record_save_file
-                || s.record_copy_file
-                || s.record_quick_access
-                || s.record_open_editor
-        }
-    };
-    if !usable {
+pub(super) fn set_output_error(ui: &mut Ui, media: Media, on: bool) {
+    if on {
         ui.screenshot_folder.output_error = Some(media);
-        return;
+    } else if ui.screenshot_folder.output_error == Some(media) {
+        ui.screenshot_folder.output_error = None;
     }
-    ui.screenshot_folder.output_error = None;
-    ui.update(|settings| settings.screenshots = s);
 }
 
-pub(super) fn output_rows(ui: &Ui, p: Paint, media: Media) -> Vec<El> {
-    let s = &ui.settings.screenshots;
-    let mut rows = match media {
-        Media::Still => vec![
-            toggle_row(
-                p,
-                "screenshot-save-file",
-                tr("Save file"),
-                None,
-                s.save_file,
-                |ui| output(ui, Media::Still, |s| s.save_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "screenshot-copy-file",
-                tr("Copy file"),
-                None,
-                s.copy_file,
-                |ui| output(ui, Media::Still, |s| s.copy_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "screenshot-quick-access",
-                tr("Show quick access"),
-                None,
-                s.quick_access,
-                |ui| output(ui, Media::Still, |s| s.quick_access ^= true),
-            ),
-            choice(
-                p,
-                "screenshot-destination",
-                tr("Open automatically"),
-                s.destination,
-                ScreenshotDestination::ALL.map(|v| (v, v.id(), tr(v.name()))),
-                |ui, v| output(ui, Media::Still, |s| s.destination = v),
-            ),
-        ],
-        Media::Movie => vec![
-            toggle_row(
-                p,
-                "record-save-file",
-                tr("Save file"),
-                None,
-                s.record_save_file,
-                |ui| output(ui, Media::Movie, |s| s.record_save_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "record-copy-file",
-                tr("Copy file"),
-                None,
-                s.record_copy_file,
-                |ui| output(ui, Media::Movie, |s| s.record_copy_file ^= true),
-            ),
-            toggle_row(
-                p,
-                "record-quick-access",
-                tr("Show quick access"),
-                None,
-                s.record_quick_access,
-                |ui| output(ui, Media::Movie, |s| s.record_quick_access ^= true),
-            ),
-            toggle_row(
-                p,
-                "record-open-editor",
-                tr("Open video editor"),
-                None,
-                s.record_open_editor,
-                |ui| output(ui, Media::Movie, |s| s.record_open_editor ^= true),
-            ),
-        ],
-    };
-    if ui.screenshot_folder.output_error == Some(media) {
-        rows.push(note(
-            "output-error",
-            tr("Keep at least one action enabled"),
-            p.danger(),
-        ));
-    }
-    rows
+pub(super) fn has_output_error(ui: &Ui, media: Media) -> bool {
+    ui.screenshot_folder.output_error == Some(media)
 }
 
 #[test]
@@ -238,6 +149,7 @@ fn editing_a_screenshot_shortcut_keeps_the_following_row_in_place() {
     use crate::rune_ui::settings::{Capture, cancel_capture};
 
     let mut rt = screenshots_pane_runtime();
+    tap(&mut rt, "capture-direct-shortcuts-fold");
     let window = rt.state.settings.screenshots.window_hotkey.clone().unwrap();
     rt.update(|ui, _| ui.settings.screenshots.window_hotkey = None);
     rt.frame(0.0);

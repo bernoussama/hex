@@ -172,6 +172,49 @@ fn availability_and_environment_updates_reconcile_setup_and_respect_recording() 
 }
 
 #[test]
+fn empty_area_survives_refresh_and_requires_a_valid_drag_before_start() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        HudSelection::empty_area(display()),
+    );
+    let mut env = environment();
+    env.displays[0].frame = [-800.0, 0.0, 800.0, 600.0];
+    let display = env.displays[0];
+    let _ = controller.set_environment(env);
+    let _ = controller.apply_settings(
+        HudSettings {
+            target: RecordKind::Screen,
+            ..HudSettings::default()
+        },
+        T0,
+    );
+    for action in [
+        HudAction::Area([-700.0, 30.0, 47.0, 180.0]),
+        HudAction::Dimension {
+            width: 100.0,
+            height: 120.0,
+        },
+        HudAction::Start,
+    ] {
+        let out = controller.handle_action(action, T0);
+        assert!(out.commands.is_empty());
+        let hud = controller.snapshot().unwrap();
+        assert_eq!(hud.target, RecordKind::Area);
+        assert_eq!(hud.selection, HudSelection::empty_area(display));
+    }
+    let frame = [-700.0, 30.0, 48.0, 180.0];
+    let _ = controller.handle_action(HudAction::Area(frame), T0);
+    let (command, _) = start_recording(&mut controller, T0);
+    let HudCommandBody::Start(spec) = command.body else {
+        unreachable!();
+    };
+    assert_eq!(spec.selection, HudSelection::area(display, frame));
+}
+
+#[test]
 fn selection_actions_validate_clamp_targets_and_persist_kind_and_camera_frame() {
     let (mut controller, _) = setup(
         HudSettings::default(),
@@ -485,11 +528,10 @@ fn explicit_stop_supersedes_pending_input_without_debounce() {
     let input = command(&out, HudCommandKind::SetInput(HudInputChannel::SystemAudio)).clone();
     let out = controller.stop_recording(T0 + 1);
     let finish = command(&out, HudCommandKind::Finish).clone();
-    assert_eq!(
-        controller.snapshot().unwrap().pending_cmd.unwrap().kind,
-        HudCommandKind::Finish
-    );
-    // The superseded input ack is stale and ignored; recording stays until Finish ack.
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Processing);
+    assert_eq!(snapshot.pending_cmd.unwrap().kind, HudCommandKind::Finish);
+    // The superseded input ack is stale and ignored; Finish stays in flight.
     assert!(
         controller
             .handle_ack(
@@ -505,8 +547,198 @@ fn explicit_stop_supersedes_pending_input_without_debounce() {
             )
             .is_empty()
     );
-    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Recording);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
     assert!(controller.stop_recording(T0 + 3).commands.is_empty());
+    let out = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0 + 4);
+    assert!(
+        out.effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::RecordingFinished { .. }))
+    );
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Processing);
+    assert!(snapshot.pending_cmd.is_none());
+    let session_id = snapshot.session_id;
+    let out = controller.finish_delivery(session_id, Ok(()));
+    assert!(out.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Closed {
+            reason: HudCloseReason::Finished,
+            session_id: closed,
+        } if *closed == session_id
+    )));
+    assert!(controller.snapshot().is_none());
+}
+
+#[test]
+fn processing_session_stays_open_and_rejects_reopen_or_hotkey_until_delivery() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let _ = start_recording(&mut controller, T0);
+    let session_id = controller.snapshot().unwrap().session_id;
+    let out = controller.handle_action(HudAction::Finish, T0 + 1);
+    let finish = command(&out, HudCommandKind::Finish).clone();
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Processing);
+    assert!(!snapshot.confirming_discard);
+    assert!(snapshot.status.is_none());
+    assert!(controller.is_open());
+    assert!(!controller.is_recording());
+    assert_eq!(
+        controller.press_record_hotkey(T0 + 2).outcome,
+        HudHotkeyOutcome::Busy
+    );
+    let before = controller.snapshot().unwrap().clone();
+    let reopened = controller.open(
+        HudOpenRequest {
+            entry: HudEntry::Toolbar,
+            target: RecordKind::Area,
+            selection: area(),
+        },
+        T0 + 3,
+    );
+    assert!(reopened.is_empty());
+    let direct = controller.open_direct(
+        HudOpenRequest {
+            entry: HudEntry::Direct,
+            target: RecordKind::Area,
+            selection: area(),
+        },
+        T0 + 4,
+    );
+    assert!(direct.is_empty());
+    assert_eq!(controller.snapshot().unwrap(), &before);
+
+    let out = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0 + 5);
+    assert!(out.commands.is_empty());
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Processing);
+    assert!(snapshot.pending_cmd.is_none());
+    assert!(controller.is_open());
+    assert!(!controller.is_recording());
+    assert_eq!(
+        controller.press_record_hotkey(T0 + 6).outcome,
+        HudHotkeyOutcome::Busy
+    );
+    let before = controller.snapshot().unwrap().clone();
+    assert!(
+        controller
+            .open(
+                HudOpenRequest {
+                    entry: HudEntry::Toolbar,
+                    target: RecordKind::Area,
+                    selection: area(),
+                },
+                T0 + 7,
+            )
+            .is_empty()
+    );
+    assert_eq!(controller.snapshot().unwrap(), &before);
+
+    let closed = controller.finish_delivery(session_id, Ok(()));
+    assert!(closed.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Closed {
+            reason: HudCloseReason::Finished,
+            session_id: closed,
+        } if *closed == session_id
+    )));
+    assert!(controller.snapshot().is_none());
+    assert!(!controller.is_open());
+}
+
+#[test]
+fn finish_error_reverts_to_recording_and_stale_delivery_is_ignored() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let _ = start_recording(&mut controller, T0);
+    let session_id = controller.snapshot().unwrap().session_id;
+    let out = controller.handle_action(HudAction::Finish, T0 + 1);
+    let finish = command(&out, HudCommandKind::Finish).clone();
+    let failure = HudError::new("finish_failed", "Could not finish the recording");
+    let out = controller.handle_ack(err(&finish, failure.clone()), T0 + 2);
+    assert!(out.commands.is_empty());
+    assert!(out.effects.is_empty());
+    let snapshot = controller.snapshot().unwrap();
+    assert_eq!(snapshot.phase, HudPhase::Recording);
+    assert_eq!(snapshot.status, Some(failure));
+    assert!(snapshot.pending_cmd.is_none());
+
+    let retry = controller.stop_recording(T0 + 3);
+    let finish = command(&retry, HudCommandKind::Finish).clone();
     let _ = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0 + 4);
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    let stale = controller.finish_delivery(session_id + 100, Ok(()));
+    assert!(stale.commands.is_empty());
+    assert!(stale.effects.is_empty());
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    let _ = controller.finish_delivery(session_id, Ok(()));
+    assert!(controller.snapshot().is_none());
+
+    let reopened = controller.open(
+        HudOpenRequest {
+            entry: HudEntry::Toolbar,
+            target: RecordKind::Area,
+            selection: area(),
+        },
+        T0 + 5,
+    );
+    let next_session = controller.snapshot().unwrap().session_id;
+    assert_ne!(next_session, session_id);
+    let before = controller.snapshot().unwrap().clone();
+    let stale_again = controller.finish_delivery(session_id, Ok(()));
+    assert!(stale_again.commands.is_empty());
+    assert!(stale_again.effects.is_empty());
+    assert_eq!(controller.snapshot().unwrap(), &before);
+    assert!(
+        reopened
+            .commands
+            .iter()
+            .any(|command| { command.kind() == HudCommandKind::Preview })
+    );
+}
+
+#[test]
+fn processing_survives_gate_disable_and_presentation_loss_until_delivery() {
+    let (mut controller, _) = setup(
+        HudSettings::default(),
+        availability(),
+        environment(),
+        RecordKind::Area,
+        area(),
+    );
+    let _ = start_recording(&mut controller, T0);
+    let session_id = controller.snapshot().unwrap().session_id;
+    let out = controller.stop_recording(T0 + 1);
+    let finish = command(&out, HudCommandKind::Finish).clone();
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    assert!(controller.set_enabled(false, T0 + 2).is_empty());
+    assert!(controller.presentation_unavailable(T0 + 3).is_empty());
+    assert_eq!(controller.snapshot().unwrap().phase, HudPhase::Processing);
+    let out = controller.handle_ack(ok(&finish, HudAckBody::Finished), T0 + 4);
+    assert!(
+        out.effects
+            .iter()
+            .any(|effect| matches!(effect, HudEffect::RecordingFinished { .. }))
+    );
+    assert!(controller.snapshot().is_some());
+    let closed = controller.finish_delivery(session_id, Ok(()));
+    assert!(closed.effects.iter().any(|effect| matches!(
+        effect,
+        HudEffect::Closed {
+            reason: HudCloseReason::Finished,
+            ..
+        }
+    )));
     assert!(controller.snapshot().is_none());
 }

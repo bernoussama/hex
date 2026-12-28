@@ -211,25 +211,100 @@ fn cursor_uses_local_points_even_when_the_engine_uses_retina_pixels() {
 fn cursor_badges_follow_the_capture_purpose_while_aiming_and_dragging() {
     for (purpose, label, drag) in [
         (Purpose::Shot, "120, 80", "200 × 100"),
-        (Purpose::Record, "Record · 120, 80", "200 × 100"),
-        (Purpose::Text, "OCR", "OCR"),
+        (Purpose::Record, "120, 80", "200 × 100"),
     ] {
-        if purpose == Purpose::Text && !text_enabled() {
-            continue;
-        }
         for cursor_info in [false, true] {
             let mut bar = sample_bar(purpose, true);
             bar.controls.cursor_info = cursor_info;
             let mut s = unified_state(aim(Mode::Area, [120.0, 80.0]), bar);
-            let visible = cursor_info || purpose == Purpose::Text;
             assert_eq!(
                 s.scene.badge.as_ref().map(|b| b.text.as_str()),
-                visible.then_some(label)
+                cursor_info.then_some(label),
+                "{purpose:?} cursor_info={cursor_info}"
             );
             let mut tx = Tx::default();
             s.dragged(Phase::Down, [120.0, 80.0], false, &mut tx);
             s.dragged(Phase::Move, [320.0, 180.0], false, &mut tx);
+            assert_eq!(
+                s.scene.badge.as_ref().map(|b| b.text.as_str()),
+                Some(drag),
+                "{purpose:?} dragging"
+            );
             assert_eq!(s.badge.text, drag);
+        }
+    }
+    if text_enabled() {
+        // Text always uses the compact pointer OCR tag (never the floating pill),
+        // staying put at full opacity across press and drag in Area mode, and
+        // sharing the same tag in Window and Screen modes regardless of cursor_info.
+        for cursor_info in [false, true] {
+            let mut bar = sample_bar(Purpose::Text, true);
+            bar.controls.cursor_info = cursor_info;
+            let hidden = |rt: &rune::Runtime<PickerState>, key: &str| {
+                rt.presented(key).is_none_or(|(_, a)| a == 0.0)
+            };
+            let mut rt = runtime(unified_state(aim(Mode::Area, [120.0, 80.0]), bar), true);
+            assert!(rt.state.scene.badge.is_none());
+            assert!(hidden(&rt, "badge"));
+            let (idle_rect, idle_alpha) = rt
+                .presented("reticle-ocr-tag")
+                .expect("compact OCR tag while aiming");
+            assert_eq!(idle_alpha, 1.0);
+
+            rt.update(|s, tx| s.dragged(Phase::Down, [120.0, 80.0], false, tx));
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.scene.badge.is_none());
+            assert!(hidden(&rt, "badge"));
+            let (down_rect, down_alpha) = rt
+                .presented("reticle-ocr-tag")
+                .expect("compact OCR tag on press");
+            assert_eq!(down_rect, idle_rect, "OCR tag must not jump on drag start");
+            assert_eq!(down_alpha, 1.0, "OCR tag must not fade on drag start");
+
+            rt.update(|s, tx| s.dragged(Phase::Move, [320.0, 180.0], false, tx));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.scene.badge.is_none());
+            assert!(hidden(&rt, "badge"));
+            assert!(hidden(&rt, "reticle"));
+            let (drag_rect, drag_alpha) = rt
+                .presented("reticle-ocr-tag")
+                .expect("compact OCR tag while dragging");
+            assert_eq!(drag_alpha, 1.0);
+            assert_eq!([drag_rect[2], drag_rect[3]], [idle_rect[2], idle_rect[3]]);
+            assert!(drag_rect[0] > 320.0 && drag_rect[1] > 180.0);
+
+            // Dragging backward flips the same compact OCR tag outside the area.
+            rt.update(|s, tx| s.dragged(Phase::Move, [60.0, 40.0], false, tx));
+            rt.settle_all();
+            rt.frame(0.0);
+            let (rev_rect, rev_alpha) = rt
+                .presented("reticle-ocr-tag")
+                .expect("compact OCR tag while reverse-dragging");
+            assert_eq!(rev_alpha, 1.0);
+            assert_eq!([rev_rect[2], rev_rect[3]], [idle_rect[2], idle_rect[3]]);
+            assert!(rev_rect[0] + rev_rect[2] < 60.0 && rev_rect[1] + rev_rect[3] < 40.0);
+
+            for (mode, pointer) in [
+                (Mode::Window, [500.0, 300.0]),
+                (Mode::Screen, [640.0, 380.0]),
+            ] {
+                let mut bar = sample_bar(Purpose::Text, true);
+                bar.controls.cursor_info = cursor_info;
+                let s = unified_state(aim(mode, pointer), bar);
+                assert!(
+                    s.scene.badge.is_none(),
+                    "{mode:?} cursor_info={cursor_info}"
+                );
+                let rt = runtime(s, true);
+                assert!(hidden(&rt, "badge"));
+                let (rect, alpha) = rt
+                    .presented("reticle-ocr-tag")
+                    .expect("compact OCR tag on Window/Screen");
+                assert_eq!(alpha, 1.0, "{mode:?} cursor_info={cursor_info}");
+                assert_eq!([rect[2], rect[3]], [idle_rect[2], idle_rect[3]]);
+                assert!(rect[0] > pointer[0] && rect[1] > pointer[1]);
+            }
         }
     }
 }
@@ -253,10 +328,14 @@ fn cursor_flips_at_every_corner_and_hides_over_controls() {
     s.unified.as_mut().unwrap().over = true;
     assert!(runtime(s, false).presented("badge").is_none());
     if text_enabled() {
+        // Text hides both the floating badge and its compact OCR tag over the controls.
         let mut bar = sample_bar(Purpose::Text, true);
         bar.over = true;
         let s = unified_state(aim(Mode::Area, [120.0, 80.0]), bar);
-        assert!(runtime(s, false).presented("badge").is_none());
+        assert!(s.scene.badge.is_none());
+        let rt = runtime(s, false);
+        assert!(rt.presented("badge").is_none());
+        assert_eq!(rt.presented("reticle-ocr-tag").map(|(_, a)| a), Some(0.0));
     }
 }
 
@@ -402,7 +481,7 @@ fn direct_picker_hides_the_toolbar_without_hit_regions() {
 }
 
 /// Additional stills for the existing HEX_UNIFIED_PICKER_SNAPS fixture.
-pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Bar); 4] {
+pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Bar); 8] {
     let mut bottom = sample_bar(Purpose::Record, true);
     bottom.options_open = true;
     bottom.controls.position = ScreenshotToolbar::Bottom;
@@ -414,12 +493,30 @@ pub(super) fn control_stills() -> [(&'static str, super::Aim, super::unified::Ba
     let mut center = sample_bar(Purpose::Shot, true);
     center.controls.cursor_info = true;
     center.controls.position = ScreenshotToolbar::Center;
+    let mut record = sample_bar(Purpose::Record, true);
+    record.controls.cursor_info = true;
     let mut reverse = aim(Mode::Area, [474.0, 295.0]);
     reverse.drag = Some([480.0, 300.0]);
+    let mut text_drag = aim(Mode::Area, [560.0, 380.0]);
+    text_drag.drag = Some([180.0, 120.0]);
+    let mut text_drag_reverse = aim(Mode::Area, [180.0, 120.0]);
+    text_drag_reverse.drag = Some([560.0, 380.0]);
     [
         ("record-reverse", reverse, sample_bar(Purpose::Record, true)),
         ("record-bottom", aim(Mode::Area, [200.0, 150.0]), bottom),
+        ("area-record", aim(Mode::Area, [480.0, 300.0]), record),
         ("cursor-none", aim(Mode::Area, [949.0, 590.0]), cursor),
         ("cursor-center", aim(Mode::Area, [200.0, 150.0]), center),
+        ("text-drag", text_drag, sample_bar(Purpose::Text, true)),
+        (
+            "text-drag-reverse",
+            text_drag_reverse,
+            sample_bar(Purpose::Text, true),
+        ),
+        (
+            "text-window",
+            aim(Mode::Window, [500.0, 300.0]),
+            sample_bar(Purpose::Text, true),
+        ),
     ]
 }

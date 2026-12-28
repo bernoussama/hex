@@ -22,7 +22,7 @@ mod visibility;
 #[cfg(target_os = "macos")]
 pub(super) mod visual;
 
-use rune::{OverlayHandle, TextEdit};
+use rune::{AppHandle, TextEdit};
 
 use self::state::EditState;
 use super::{Clip, Editor, Shot};
@@ -77,6 +77,14 @@ impl Editor {
 }
 
 impl Recording {
+    pub(super) fn blocking_close(&self) -> bool {
+        self.rename.editing()
+            || self.open.is_some()
+            || self.resolution_open
+            || self.search.focused
+            || self.drag.is_some()
+    }
+
     fn new(edit: EditState, dimensions: [u32; 2], fps: u32) -> Self {
         Self {
             draft: edit.clone(),
@@ -158,12 +166,7 @@ impl Recording {
         !self.edit.layers.needs_clean_preview()
     }
 
-    fn poll_frames(
-        &mut self,
-        clip: &Clip,
-        width: f32,
-        overlay: Option<&OverlayHandle<Editor>>,
-    ) -> bool {
+    fn poll_frames(&mut self, clip: &Clip, width: f32, app: Option<&AppHandle<Editor>>) -> bool {
         if !self.picture_current(clip) {
             return false;
         }
@@ -185,7 +188,7 @@ impl Recording {
                     && frames.frame_us() == frame_us
             });
             if !current {
-                let Some(overlay) = overlay else {
+                let Some(app) = app else {
                     self.frames = None;
                     return false;
                 };
@@ -201,7 +204,7 @@ impl Recording {
                     },
                     duration_us,
                     frame_us,
-                    Self::frame_waker(overlay),
+                    Self::frame_waker(app),
                 ));
             }
             let strip = self.visible_strip_times(width);
@@ -222,7 +225,7 @@ impl Recording {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (clip, width, overlay);
+            let _ = (clip, width, app);
             false
         }
     }
@@ -237,10 +240,10 @@ impl Recording {
     }
 
     #[cfg(target_os = "macos")]
-    fn frame_waker(overlay: &OverlayHandle<Editor>) -> rune::Waker {
-        let overlay = overlay.clone();
+    fn frame_waker(app: &AppHandle<Editor>) -> rune::Waker {
+        let app = app.clone();
         std::sync::Arc::new(move || {
-            overlay.update_if(|_, tx| {
+            app.update_if(|_, tx| {
                 tx.request_poll();
                 false
             });
