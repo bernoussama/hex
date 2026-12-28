@@ -117,6 +117,10 @@ class MainActivity : ComponentActivity() {
         refresh()
         ModelStore.small.refresh(this)
         ModelStore.english.refresh(this)
+        ModelStore.cohere.refresh(this)
+        // Cohere Nano changed its file format: fetch the new one for someone who had the model, then drop the old one.
+        if (ModelStore.cohere.installed(this) != null) ModelStore.deleteOldCohere(this)
+        else if (ModelStore.hasOldCohere(this) && SpeechPreferences(this).cohereNano) ModelStore.cohere.download(this)
         setContent {
             HexTheme {
                 BackHandler(page == 2) { go(1) }
