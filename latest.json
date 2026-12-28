@@ -1,18 +1,17 @@
 {
-  "versionCode": 3355,
-  "versionName": "0.2.4-preview.3355",
+  "versionCode": 3361,
+  "versionName": "0.2.4-preview.3361",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-28",
-  "commit": "79d94a48a858021016af5e195ab34f80a609c8c8",
+  "commit": "5d59cd71439940f5d0aa5c5ba19552a1e036c08c",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3355/Hexa-0.2.4-preview.3355.apk",
-    "size": 79691893,
-    "sha256": "eb697c852b607eee95b0c8d7bf50a722c87132e2b5b2d3f5ed4db16f59ff72b4"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3361/Hexa-0.2.4-preview.3361.apk",
+    "size": 79693961,
+    "sha256": "10a8ebf5a6ebf8072646b01658f02749c27e90755272d37e9e3e514e77411da1"
   },
   "notes": [
-    "Revert the While dictating lab",
-    "android: run Cohere Nano on tstt, 2.3x faster than transcribe.cpp on ARM",
-    "android: Labs › Words in the field (field text as hints for one dictation) (#4618)"
+    "android: let the model downloader fetch from GitHub releases, so Cohere Nano downloads",
+    "android: Labs › Keyboard › Split keyboard when unfolded (two halves on foldables and tablets) (#4636) (#4637)"
   ]
 }
