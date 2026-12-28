@@ -3,7 +3,7 @@ package ly.anoma.hex.speech
 /** Labs › Cohere Nano dictation: Cohere Transcribe 2 Nano (cohere_v2, 14 languages including Arabic) through
  * transcribe.cpp, in libhexenglish.so, on the CPU only, from the file ModelStore verified. */
 internal object CohereNano {
-    init { System.loadLibrary("hexenglish") }
+    init { loadEngineLibrary() }
     /** A session, or 0 when it failed ([outOfMemory] says whether memory was why). */
     external fun load(file: String, threads: Int): Long
     external fun outOfMemory(): Boolean

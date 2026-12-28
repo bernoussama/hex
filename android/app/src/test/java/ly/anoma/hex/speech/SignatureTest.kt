@@ -111,6 +111,7 @@ class FastEnglishRoutingTest {
         fun run(engine: Engine, pcm: ShortArray, count: Int = pcm.size, abandoned: Boolean = false) =
             transcribe(engine, pcm, count, { abandoned },
                 { audio, n -> englishGot += audio to n; english },
+                { _, _ -> EnglishResult.Failed },
                 { audio, n -> standardGot += audio to n; standard })
     }
 
