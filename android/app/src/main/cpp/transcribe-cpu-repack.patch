@@ -1,0 +1,218 @@
+diff --git a/src/arch/cohere_v2/cohere_v2.h b/src/arch/cohere_v2/cohere_v2.h
+index d5ca0d5..6f28382 100644
+--- a/src/arch/cohere_v2/cohere_v2.h
++++ b/src/arch/cohere_v2/cohere_v2.h
+@@ -78,15 +78,17 @@ struct CohereV2Model final : public transcribe_model {
+     ggml_context * ctx_meta = nullptr;
+ 
+     transcribe::BackendPlan                plan;
++    ggml_backend_buffer_t                  cpu_repack_buffer = nullptr;
+     transcribe::load_common::WeightStorage weight_storage;
+ 
+     // BF16/F16 -> F32 promoted weights (the weight slots point here).
+     ggml_context *        f32_ctx    = nullptr;
+     ggml_backend_buffer_t f32_buffer = nullptr;
+ 
+-    // BatchNorm eval scale/shift per encoder block.
++    // BatchNorm eval scale/shift per encoder block (or folded dw_w/dw_b).
+     ggml_context *        bn_ctx    = nullptr;
+     ggml_backend_buffer_t bn_buffer = nullptr;
++    bool                  bn_folded = false;
+     // Metadata of the packed q||k||v / gate||up views; their storage is the
+     // weights' own buffer (aliased), so only this context is freed.
+     ggml_context *        pack_ctx  = nullptr;
+diff --git a/src/arch/cohere_v2/model.cpp b/src/arch/cohere_v2/model.cpp
+index 703f2ca..575091a 100644
+--- a/src/arch/cohere_v2/model.cpp
++++ b/src/arch/cohere_v2/model.cpp
+@@ -76,6 +76,10 @@ CohereV2Model::~CohereV2Model() {
+         ggml_free(ctx_meta);
+         ctx_meta = nullptr;
+     }
++    if (cpu_repack_buffer != nullptr) {
++        safe_buffer_free(cpu_repack_buffer);
++        cpu_repack_buffer = nullptr;
++    }
+     weight_storage.reset();
+     for (auto it = plan.scheduler_list.rbegin(); it != plan.scheduler_list.rend(); ++it) {
+         safe_backend_free(*it);
+@@ -444,6 +448,16 @@ transcribe_status load_weights(Loader & loader, const transcribe_model_load_para
+     }
+     m->backend         = ggml_backend_name(m->plan.primary);
+     m->primary_backend = m->plan.primary;
++    m->cpu_repack_buffer = load_common::alloc_cpu_repack_weights(
++        m->plan, m->ctx_meta,
++        [](const ggml_tensor * t) {
++            if (!ggml_is_quantized(t->type) || ggml_n_dims(t) != 2) {
++                return false;
++            }
++            const char * name = ggml_get_name(t);
++            return name == nullptr || std::strcmp(name, "dec.embed.token.weight") != 0;
++        },
++        kTag);
+     if (const auto st =
+             load_common::load_weights(loader.path(), gguf_data, m->ctx_meta, m->plan, params, kTag, m->weight_storage);
+         st != TRANSCRIBE_OK) {
+diff --git a/src/transcribe-load-common.cpp b/src/transcribe-load-common.cpp
+index 443af2e..3f4aa2b 100644
+--- a/src/transcribe-load-common.cpp
++++ b/src/transcribe-load-common.cpp
+@@ -966,10 +966,10 @@ transcribe_status stream_tensor_data(const std::string &   path,
+         const uint64_t abs_offset = data_offset + toffset;
+ 
+         // Host buffers (the CPU) take the file bytes directly: no staging
+-        // copy. Everything else (Metal, Vulkan, CUDA, ...) is uploaded in
+-        // chunks through ggml_backend_tensor_set, which needs a buffer type
+-        // that accepts partial writes: every default one does (ggml's CPU
+-        // repack buffers would not, and assert).
++        // copy. Non-host CPU extra buffers (e.g. CPU_REPACK) require a single
++        // whole-tensor ggml_backend_tensor_set(t, data, 0, nbytes) call.
++        // Everything else (Metal, Vulkan, CUDA, ...) is uploaded in bounded
++        // 16 MiB chunks.
+         if (t->buffer != nullptr && ggml_backend_buffer_is_host(t->buffer)) {
+             if (!file.read_at(abs_offset, t->data, nbytes)) {
+                 log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
+@@ -979,6 +979,23 @@ transcribe_status stream_tensor_data(const std::string &   path,
+             continue;
+         }
+ 
++        const bool cpu_extra_dst =
++            t->buffer != nullptr &&
++            ggml_backend_dev_type(ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer))) ==
++                GGML_BACKEND_DEVICE_TYPE_CPU;
++        if (cpu_extra_dst) {
++            if (staging.size() < nbytes) {
++                staging.resize(nbytes);
++            }
++            if (!file.read_at(abs_offset, staging.data(), nbytes)) {
++                log_msg(TRANSCRIBE_LOG_LEVEL_ERROR, "%s: short read for tensor \"%s\" (%zu bytes)", error_tag, t->name,
++                        nbytes);
++                return TRANSCRIBE_ERR_GGUF;
++            }
++            ggml_backend_tensor_set(t, staging.data(), 0, nbytes);
++            continue;
++        }
++
+         const size_t chunk = std::min(nbytes, k_stage_chunk);
+         if (staging.size() < chunk) {
+             staging.resize(chunk);
+@@ -998,6 +1015,92 @@ transcribe_status stream_tensor_data(const std::string &   path,
+     return TRANSCRIBE_OK;
+ }
+ 
++ggml_backend_buffer_t alloc_cpu_repack_weights(const BackendPlan &                              plan,
++                                               ggml_context *                                   ctx_meta,
++                                               const std::function<bool(const ggml_tensor *)> & predicate,
++                                               const char *                                     error_tag) {
++    if (plan.primary_kind != BackendKind::Cpu || ctx_meta == nullptr) {
++        return nullptr;
++    }
++    if (const char * no_repack = std::getenv("TRANSCRIBE_NO_CPU_REPACK");
++        no_repack != nullptr && no_repack[0] != '\0' && std::strcmp(no_repack, "0") != 0) {
++        return nullptr;
++    }
++    ggml_backend_dev_t dev = ggml_backend_get_device(plan.primary);
++    if (dev == nullptr) {
++        return nullptr;
++    }
++    ggml_backend_buffer_type_t repack_buft = nullptr;
++    auto get_extra_bufts = reinterpret_cast<ggml_backend_dev_get_extra_bufts_t>(
++        ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_get_extra_bufts"));
++    ggml_backend_buffer_type_t * extra = get_extra_bufts != nullptr ? get_extra_bufts(dev) : nullptr;
++    if (extra != nullptr) {
++        for (size_t i = 0; extra[i] != nullptr; ++i) {
++            const char * name = ggml_backend_buft_name(extra[i]);
++            if (name != nullptr && std::strcmp(name, "CPU_REPACK") == 0) {
++                repack_buft = extra[i];
++                break;
++            }
++        }
++    }
++    if (repack_buft == nullptr) {
++        return nullptr;
++    }
++    // Probe buffer to pre-filter tensors that CPU_REPACK actually has a kernel for.
++    ggml_backend_buffer_t probe_buf = ggml_backend_buft_alloc_buffer(repack_buft, 64);
++    if (probe_buf == nullptr) {
++        return nullptr;
++    }
++    const size_t align = ggml_backend_buft_get_alignment(repack_buft);
++    std::vector<ggml_tensor *> accepted;
++    size_t total_bytes = 0;
++    for (ggml_tensor * t = ggml_get_first_tensor(ctx_meta); t != nullptr; t = ggml_get_next_tensor(ctx_meta, t)) {
++        if (t->buffer != nullptr || !predicate(t)) {
++            continue;
++        }
++        ggml_tensor probe = *t;
++        probe.buffer = probe_buf;
++        probe.data   = ggml_backend_buffer_get_base(probe_buf);
++        probe.extra  = nullptr;
++        ggml_backend_buffer_init_tensor(probe_buf, &probe);
++        if (probe.extra == nullptr) {
++            continue;
++        }
++        accepted.push_back(t);
++        const size_t sz = ggml_backend_buft_get_alloc_size(repack_buft, t);
++        total_bytes = (total_bytes + align - 1) / align * align + sz;
++    }
++    ggml_backend_buffer_free(probe_buf);
++    if (accepted.empty() || total_bytes == 0) {
++        return nullptr;
++    }
++    ggml_backend_buffer_t buf = ggml_backend_buft_alloc_buffer(repack_buft, total_bytes + align);
++    if (buf == nullptr) {
++        return nullptr;
++    }
++    ggml_tallocr tallocr = ggml_tallocr_new(buf);
++    size_t n_ok = 0;
++    size_t ok_bytes = 0;
++    for (ggml_tensor * t : accepted) {
++        if (ggml_tallocr_alloc(&tallocr, t) != GGML_STATUS_SUCCESS || t->extra == nullptr) {
++            t->buffer = nullptr;
++            t->data   = nullptr;
++            t->extra  = nullptr;
++            continue;
++        }
++        ++n_ok;
++        ok_bytes += ggml_nbytes(t);
++    }
++    if (n_ok == 0) {
++        ggml_backend_buffer_free(buf);
++        return nullptr;
++    }
++    ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++    log_msg(TRANSCRIBE_LOG_LEVEL_INFO, "%s: %zu weight tensor(s) (%.1f MB) use CPU_REPACK GEMM kernels",
++            error_tag, n_ok, static_cast<double>(ok_bytes) / (1024.0 * 1024.0));
++    return buf;
++}
++
+ transcribe_status promote_conv_pw_f16_to_f32_on_cpu(const BackendPlan &                plan,
+                                                     const std::vector<ConvPwF32Slot> & slots,
+                                                     const char *                       error_tag,
+diff --git a/src/transcribe-load-common.h b/src/transcribe-load-common.h
+index f0cc56e..1557cf8 100644
+--- a/src/transcribe-load-common.h
++++ b/src/transcribe-load-common.h
+@@ -27,6 +27,7 @@
+ #if !defined(_WIN32) && !defined(__unix__) && !defined(__APPLE__)
+ #    include <cstdio>
+ #endif
++#include <functional>
+ #include <string>
+ #include <vector>
+ 
+@@ -245,6 +246,14 @@ transcribe_status stream_tensor_data(const std::string &   path,
+                                      const char *          error_tag,
+                                      const WeightStorage * skip = nullptr);
+ 
++// Pre-allocate eligible quantized 2-D weight tensors in ggml's CPU_REPACK
++// extra buffer type when the primary backend is CPU. Disabled when
++// TRANSCRIBE_NO_CPU_REPACK=1. Returns nullptr if no tensors were repacked.
++ggml_backend_buffer_t alloc_cpu_repack_weights(const BackendPlan &                               plan,
++                                               ggml_context *                                    ctx_meta,
++                                               const std::function<bool(const ggml_tensor *)> &  predicate,
++                                               const char *                                      error_tag);
++
+ // allocate_weights + stream_tensor_data: the weight load every GGUF family
+ // does after init_backends. Same contract as allocate_weights, plus
+ // TRANSCRIBE_ERR_GGUF from the stream.
