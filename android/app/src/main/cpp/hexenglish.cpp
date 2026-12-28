@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <new>
 #include <string>
 #include <vector>
@@ -148,7 +149,7 @@ static std::atomic<jlong> cohereAbandoned{0};
 static std::atomic<int> cohereFailure{TRANSCRIBE_OK};
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_ly_anoma_hex_speech_CohereNano_load(JNIEnv *env, jobject, jstring file, jint threads) {
+Java_ly_anoma_hex_speech_CohereNano_load(JNIEnv *env, jobject, jstring file, jint threads, jboolean repack) {
     try {
         static const bool quiet = [] { transcribe_log_set([](transcribe_log_level, const char *, void *) {}, nullptr); return true; }();
         (void) quiet;
@@ -160,6 +161,9 @@ Java_ly_anoma_hex_speech_CohereNano_load(JNIEnv *env, jobject, jstring file, jin
         transcribe_session_params options;
         transcribe_session_params_init(&options);
         options.n_threads = std::clamp<int>(threads, 1, 4);
+        // transcribe.cpp reads this as it loads the weights (transcribe-cpu-repack.patch).
+        if (repack) unsetenv("TRANSCRIBE_NO_CPU_REPACK");
+        else setenv("TRANSCRIBE_NO_CPU_REPACK", "1", 1);
         transcribe_session *session = nullptr;
         transcribe_status status = TRANSCRIBE_ERR_OOM;
         try {

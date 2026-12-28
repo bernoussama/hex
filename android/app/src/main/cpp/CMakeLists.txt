@@ -47,6 +47,8 @@ add_custom_command(TARGET hexspeech POST_BUILD VERBATIM
 # names, so it is a separate CMake build. The same patch keeps ggml_abort in process, and a second one leaves only
 # Parakeet in transcribe.cpp's model registry, so the linker drops the other families. Either failing to apply fails
 # the build.
+# transcribe-cpu-repack.patch lets Cohere Nano's weights use ggml's repacked CPU kernels, which ggml builds but
+# transcribe.cpp never allocated for.
 # Built twice: libhexenglish.so for any arm64 processor, and libhexenglish_v82.so with ggml's CPU code using ARMv8.2's
 # dot-product and half-precision instructions, which [EngineLibrary] (Kotlin) loads only where the processor has them.
 include(ExternalProject)
@@ -59,6 +61,7 @@ function(add_hexenglish library project arch)
     DOWNLOAD_EXTRACT_TIMESTAMP ON
     PATCH_COMMAND ${PATCH_EXECUTABLE} -p1 -N -t -F0 -i ${CMAKE_CURRENT_LIST_DIR}/ggml-no-debugger.patch
         COMMAND ${PATCH_EXECUTABLE} -p1 -N -t -F0 -i ${CMAKE_CURRENT_LIST_DIR}/transcribe-parakeet-only.patch
+        COMMAND ${PATCH_EXECUTABLE} -p1 -N -t -F0 -i ${CMAKE_CURRENT_LIST_DIR}/transcribe-cpu-repack.patch
     CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE} -DANDROID_ABI=${ANDROID_ABI}
         -DANDROID_PLATFORM=${ANDROID_PLATFORM} -DANDROID_STL=${ANDROID_STL}
         -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=${ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES}

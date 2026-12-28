@@ -20,6 +20,8 @@ internal interface Recognizer {
     /** Loads the model [options] dictate with ahead of a dictation, while it records (on the transcription thread).
      * Returns whether it read a model, false when the one it needs was already loaded. */
     fun prepare(options: SpeechOptions): Boolean = false
+    /** Whether a dictation with [options] is transcribed piece by piece at its pauses while it records. */
+    fun transcribesPieces(options: SpeechOptions) = false
     /** [job] names this decode, so [abort] can stop it. */
     fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long = 0): Heard
     /** Stops [job]'s decode, from any thread, if it is running: the person discarded it. */
@@ -36,6 +38,9 @@ internal const val LOW_MEMORY_NOTE = "Low on memory: used standard dictation."
 
 internal class LocalSpeech(private val app: Context) : Recognizer {
     override fun prepare(options: SpeechOptions) = SpeechModel.prepare(app, engineFor(options))
+    // Only Cohere Nano: it takes long enough for the wait to be felt, and the other models are left as they were.
+    override fun transcribesPieces(options: SpeechOptions) =
+        engineFor(options) == Engine.Cohere && ModelStore.cohere.installed(app) != null
     override fun decode(pcm: ShortArray, count: Int, options: SpeechOptions, job: Long): Heard {
         val decoded = SpeechModel.decode(app, pcm, count, options, job)
         return Heard(decoded.text, if (decoded.lowMemory && lowMemoryNoteDue()) LOW_MEMORY_NOTE else null,
@@ -262,6 +267,24 @@ internal object SpeechModel {
     /** Labs › Diagnostics' speed test with Faster English dictation's model, as an English dictation with that switch on
      * runs it (its own thread count, SentenceEnds included); null when that model isn't downloaded or failed. Opening it
      * frees today's model, as a dictation would; the timing starts once it is open. */
+    /** The speed test's run on Cohere Nano, with its weights laid out for this processor ([repack]) or as the file has
+     * them. Loaded for the run and freed after it, so each way loads its own; the time is the decode's alone. */
+    @Synchronized fun measureCohere(app: Context, pcm: ShortArray, repack: Boolean, job: Long): Measured? {
+        freeCohere()
+        if (openCohere(app, repack) != null) return null
+        try {
+            val cpu = android.os.Process.getElapsedCpuTime()
+            val started = System.nanoTime()
+            val result = decodeCohere(app, pcm, pcm.size, listOf(DictationLanguage.English), job)
+            val wall = (System.nanoTime() - started) / 1_000_000
+            val processor = android.os.Process.getElapsedCpuTime() - cpu
+            return (result as? EnglishResult.Text)?.let { Measured(true, wall, processor, LongArray(0), it.text) }
+        } finally {
+            freeCohere()
+            keep()
+        }
+    }
+
     @Synchronized fun measureEnglish(app: Context, pcm: ShortArray, job: Long): Measured? {
         if (ModelStore.english.installed(app) == null || openEnglish(app) != null) return null
         val cpu = android.os.Process.getElapsedCpuTime()
@@ -336,13 +359,13 @@ internal object SpeechModel {
     /** Opens Labs › Cohere Nano dictation's model, freeing today's and any English session; null when it is ready, else
      * why it can't run. Its file is hashed once per process ([ModelStore.verified]): one that is missing or fails goes
      * unused, silently, and the dictation falls back to today's model. */
-    private fun openCohere(app: Context): EnglishResult.Unavailable? {
+    private fun openCohere(app: Context, repack: Boolean = true): EnglishResult.Unavailable? {
         if (cohere != 0L) return null
         val file = ModelStore.cohere.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
         if (shortOfMemory(app, SHORT_OF_MEMORY_FOR_COHERE)) return EnglishResult.Unavailable(Unready.LowMemory)
         unload(); freeEnglish()
         val loadedSession = try {
-            CohereNano.load(file.absolutePath, threads)
+            CohereNano.load(file.absolutePath, threads, repack)
         } catch (_: UnsatisfiedLinkError) {
             return EnglishResult.Unavailable(Unready.LoadFailed)
         }

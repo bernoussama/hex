@@ -5,7 +5,9 @@ package ly.anoma.hex.speech
 internal object CohereNano {
     init { loadEngineLibrary() }
     /** A session, or 0 when it failed ([outOfMemory] says whether memory was why). */
-    external fun load(file: String, threads: Int): Long
+    /** [repack] lays the weights out for this processor's faster kernels; false, for the speed test, leaves them as
+     * the file has them. */
+    external fun load(file: String, threads: Int, repack: Boolean): Long
     external fun outOfMemory(): Boolean
     external fun free(handle: Long)
     /** UTF-8: the detected language's code (empty with a hint) on the first line, then the text; null when it failed or
