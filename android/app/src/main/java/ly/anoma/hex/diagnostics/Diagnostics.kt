@@ -44,6 +44,7 @@ import ly.anoma.hex.speech.ModelStore
 import ly.anoma.hex.speech.RanOn
 import ly.anoma.hex.speech.SpeechPreferences
 import ly.anoma.hex.speech.engineFor
+import ly.anoma.hex.speech.loadEngineLibrary
 import ly.anoma.hex.speech.SpeechModel
 import ly.anoma.hex.speech.Whisper
 import ly.anoma.hex.speech.lastDictation
@@ -215,6 +216,7 @@ internal object Diagnostics {
             "Speech: ${SpeechModel.threads} threads, $library, downloaded model " +
                 (if (ModelStore.small.installed(c) != null) "installed" else "not installed") +
                 "; dictation threads: ${SpeechModel.threads} ${runCatching { poolWords(SpeechModel.dictationCores()) }.getOrDefault("not known")}",
+            "Engine library (Faster English and Cohere nano): " + runCatching { loadEngineLibrary() }.getOrDefault("didn't load"),
             fasterEnglishLine(SpeechPreferences(c).fastEnglish, ModelStore.english.installed(c) != null,
                 engineFor(SpeechPreferences(c).options(null))),
         ) + SpeechPreferences(c).let { s ->

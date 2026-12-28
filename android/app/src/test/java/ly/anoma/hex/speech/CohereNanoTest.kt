@@ -47,9 +47,10 @@ class CohereNanoTest {
         assertEquals(listOf(English), automaticCandidates(English, emptyList(), emptyList()) { listOf(English) })
     }
     @Test fun theNewerBuildNeedsEveryInstructionSetItWasCompiledFor() {
-        val all = (1L shl 7) or (1L shl 8) or (1L shl 9) or (1L shl 10) or (1L shl 12) or (1L shl 20)
-        assertTrue(hasV82(all))
-        assertFalse(hasV82(all and (1L shl 20).inv()))
+        val all = "Features\t: fp asimd crc32 atomics fphp asimdhp cpuid asimdrdm asimddp"
+        assertTrue(hasV82("processor\t: 0\n$all\nprocessor\t: 1\n$all\n"))
+        assertFalse(hasV82("$all\nFeatures\t: fp asimd crc32\n"))
+        assertFalse(hasV82("processor\t: 0\n"))
         assertFalse(hasV82(null))
     }
 }
