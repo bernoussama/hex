@@ -1,16 +1,17 @@
 {
-  "versionCode": 3332,
-  "versionName": "0.2.4-preview.3332",
+  "versionCode": 3346,
+  "versionName": "0.2.4-preview.3346",
   "version": "0.2.4",
   "minSdk": 31,
-  "published": "2026-12-27",
-  "commit": "022ca7c8e811f715546761b048149d23f3966d46",
+  "published": "2026-12-28",
+  "commit": "f8743e4d3894e759b315d0ed4f639fd87c78c8b7",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3332/HexPreview-0.2.4-preview.3332.apk",
-    "size": 76771190,
-    "sha256": "d88429755dcf32cc39527be9775aa9f86e21e9cc87b1baa5cad1a35f925dd7d4"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-fork-3346/HexPreview-0.2.4-preview.3346.apk",
+    "size": 76797226,
+    "sha256": "842e86685363cb36783ee83be13bd34704435482bd56692f082a2d3bd9edc6f9"
   },
   "notes": [
-    "feat(android): add Ελληνικά dictation and the Greek keyboard (#4509) (#4510)"
+    "android: Labs › Keyboard › Split keyboard when unfolded (two halves on foldables and tablets) (#4636) (#4637)",
+    "android: Labs › Words in the field (field text as hints for one dictation) (#4618)"
   ]
 }
