@@ -287,7 +287,7 @@ internal object Updates {
     private fun installSession(c: Context, r: Release, file: File, j: InstallJob) {
         try {
             if (j.cancelled) return
-            val installer = c.getSystemService(PackageInstaller::class.java) ?: error("No PackageInstaller")
+            val installer = c.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(c.packageName)
                 setSize(r.size)
@@ -328,7 +328,7 @@ internal object Updates {
         val id = j.sessionId
         if (id < 0) return
         j.sessionId = -1
-        runCatching { c.getSystemService(PackageInstaller::class.java)?.abandonSession(id) }
+        runCatching { c.packageManager.packageInstaller.abandonSession(id) }
     }
 
     private fun clearCache(c: Context) {
