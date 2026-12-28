@@ -1,6 +1,6 @@
 --- a/ggml/src/ggml.c
 +++ b/ggml/src/ggml.c
-@@ -155,6 +155,15 @@
+@@ -157,6 +157,15 @@
  }
  #endif
  
@@ -16,7 +16,7 @@
  void ggml_print_backtrace(void) {
      const char * GGML_NO_BACKTRACE = getenv("GGML_NO_BACKTRACE");
      if (GGML_NO_BACKTRACE) {
-@@ -235,6 +244,7 @@
+@@ -237,6 +246,7 @@
          waitpid(child_pid, NULL, 0);
      }
  }

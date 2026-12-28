@@ -47,11 +47,14 @@ add_custom_command(TARGET hexspeech POST_BUILD VERBATIM
 # names, so it is a separate CMake build. The same patch keeps ggml_abort in process, and a second one leaves only
 # Parakeet in transcribe.cpp's model registry, so the linker drops the other families. Either failing to apply fails
 # the build.
+# Built twice: libhexenglish.so for any arm64 processor, and libhexenglish_v82.so with ggml's CPU code using ARMv8.2's
+# dot-product and half-precision instructions, which [EngineLibrary] (Kotlin) loads only where the processor has them.
 include(ExternalProject)
 set(HEXENGLISH_FLAGS "-fvisibility=hidden -ffunction-sections -fdata-sections")
-ExternalProject_Add(transcribe_cpp
-    URL https://codeload.github.com/anomalyco/transcribe.cpp/tar.gz/60bed89dab84f7c1fddc3a17ad7fa8a27ddfba19
-    URL_HASH SHA256=45dbe23f9d061ba9182ff93770c61fa608cd53c8f3b6503c4efca1c9fd1045f6
+function(add_hexenglish library project arch)
+    ExternalProject_Add(${project}
+    URL https://codeload.github.com/anomalyco/transcribe.cpp/tar.gz/e5570b1e4584eacfb075d245366dc22a940e0f6e
+    URL_HASH SHA256=bf3057dfcc8f30fb6a65037429923876ac93822a171c4ad92f56b2a7b1fd0b96
     TLS_VERIFY ON
     DOWNLOAD_EXTRACT_TIMESTAMP ON
     PATCH_COMMAND ${PATCH_EXECUTABLE} -p1 -N -t -F0 -i ${CMAKE_CURRENT_LIST_DIR}/ggml-no-debugger.patch
@@ -64,17 +67,42 @@ ExternalProject_Add(transcribe_cpp
         -DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_BUILD_TOOLS=OFF -DTRANSCRIBE_METAL=OFF
         -DTRANSCRIBE_VULKAN=OFF -DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DTRANSCRIBE_USE_OPENMP=OFF -DTRANSCRIBE_BUILD_SHARED=OFF
         -DTRANSCRIBE_GGML_BACKEND_DL=OFF -DTRANSCRIBE_INSTALL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_LLAMAFILE=OFF
-        -DGGML_CPU_ARM_ARCH=armv8-a
+        -DGGML_CPU_ARM_ARCH=${arch}
     INSTALL_COMMAND ""
     BUILD_BYPRODUCTS <BINARY_DIR>/src/libtranscribe.a <BINARY_DIR>/ggml/src/libggml.a
         <BINARY_DIR>/ggml/src/libggml-cpu.a <BINARY_DIR>/ggml/src/libggml-base.a)
-ExternalProject_Get_Property(transcribe_cpp SOURCE_DIR BINARY_DIR)
-add_library(hexenglish SHARED hexenglish.cpp)
-add_dependencies(hexenglish transcribe_cpp)
-target_compile_features(hexenglish PRIVATE cxx_std_17)
-target_include_directories(hexenglish PRIVATE ${SOURCE_DIR}/include)
-target_link_libraries(hexenglish PRIVATE -Wl,--start-group ${BINARY_DIR}/src/libtranscribe.a ${BINARY_DIR}/ggml/src/libggml.a
+ExternalProject_Get_Property(${project} SOURCE_DIR BINARY_DIR)
+add_library(${library} SHARED hexenglish.cpp)
+add_dependencies(${library} ${project})
+target_compile_features(${library} PRIVATE cxx_std_17)
+target_include_directories(${library} PRIVATE ${SOURCE_DIR}/include)
+target_link_libraries(${library} PRIVATE -Wl,--start-group ${BINARY_DIR}/src/libtranscribe.a ${BINARY_DIR}/ggml/src/libggml.a
     ${BINARY_DIR}/ggml/src/libggml-cpu.a ${BINARY_DIR}/ggml/src/libggml-base.a -Wl,--end-group android log)
-target_link_options(hexenglish PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
-add_custom_command(TARGET hexenglish POST_BUILD VERBATIM
-    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+target_link_options(${library} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET ${library} POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:${library}> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+endfunction()
+add_hexenglish(hexenglish transcribe_cpp armv8-a)
+add_hexenglish(hexenglish_v82 transcribe_cpp_v82 armv8.2-a+dotprod+fp16)
+
+# The optional speech model: Cohere Transcribe 2 Nano through tstt (MIT, C99, no dependencies), vendored in tstt/, in a
+# library of its own, libhexnano.so, loaded only when that model is chosen. One binary carries ARMv8.0, dot-product and
+# half-precision kernels and picks among them at load.
+add_library(hexnano SHARED hexnano.cpp tstt/frontend.c tstt/model.c tstt/dispatch.c tstt/threads.c tstt/kernels.c
+    tstt/kernels_arm64_sdot.c tstt/kernels_arm64_fp16.c)
+set_target_properties(hexnano PROPERTIES C_STANDARD 99 C_EXTENSIONS OFF CXX_STANDARD 17)
+target_include_directories(hexnano PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tstt)
+target_compile_definitions(hexnano PRIVATE TSTT_COHERE TSTT_DISPATCH_ARM64 _GNU_SOURCE)
+target_compile_options(hexnano PRIVATE -O3)
+set_source_files_properties(tstt/frontend.c tstt/model.c tstt/dispatch.c tstt/threads.c PROPERTIES
+    COMPILE_OPTIONS "-march=armv8-a")
+set_source_files_properties(tstt/kernels.c PROPERTIES COMPILE_OPTIONS
+    "-march=armv8-a;-O2;-fno-tree-vectorize;-DTSTT_NO_DOTPROD;-DTSTT_EMIT_ARM64_TABLES;-DTSTT_KNAME=tstt_kernels_neon")
+set_source_files_properties(tstt/kernels_arm64_sdot.c PROPERTIES COMPILE_OPTIONS
+    "-march=armv8.2-a+dotprod;-O2;-fno-tree-vectorize;-DTSTT_KNAME=tstt_kernels_dotprod")
+set_source_files_properties(tstt/kernels_arm64_fp16.c PROPERTIES COMPILE_OPTIONS
+    "-march=armv8.2-a+dotprod+fp16;-O2;-fno-tree-vectorize;-DTSTT_KNAME=tstt_kernels_fp16")
+target_link_libraries(hexnano PRIVATE m)
+target_link_options(hexnano PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hexnano POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexnano> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
