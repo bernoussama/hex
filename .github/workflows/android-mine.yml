@@ -41,11 +41,13 @@ jobs:
         id: merge
         run: |
           git init -q src && cd src
+          git sparse-checkout init --cone
+          git sparse-checkout set android resources/audio/sounds tests/fixtures/hex-words ios/HEXShared/FullKeyboard/Emoji
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git fetch -q "$UPSTREAM" dev
+          git fetch -q --filter=blob:none "$UPSTREAM" dev
           git checkout -q FETCH_HEAD
           echo "upstream=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          git fetch -q --tags origin
+          git fetch -q --filter=blob:none --tags origin
           read -ra branches <<< "$BRANCHES"
           if [ "${#branches[@]}" -eq 0 ]; then
             echo "::error::No branches given; set the branches input to space-separated branch names." >&2
@@ -58,7 +60,7 @@ jobs:
             fi
           done
           for b in "${branches[@]}"; do
-            if ! git fetch -q origin "refs/heads/$b:refs/remotes/origin/$b"; then
+            if ! git fetch -q --filter=blob:none origin "refs/heads/$b:refs/remotes/origin/$b"; then
               echo "::error::Branch '$b' is missing from the fork." >&2
               exit 1
             fi
@@ -102,56 +104,58 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Android SDK parts
+      - name: Ensure Android SDK parts
+        id: sdk
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null
+          # Prefer preinstalled NDK 27.x and CMake 3.x on the runner to avoid downloading ~650 MiB every run.
+          ndk=$(ls -1 "$ANDROID_HOME/ndk" 2>/dev/null | grep '^27\.' | sort -V | tail -1 || true)
+          [ -n "$ndk" ] || ndk="27.2.12479018"
+          cmake=$(ls -1 "$ANDROID_HOME/cmake" 2>/dev/null | grep '^3\.' | sort -V | tail -1 || true)
+          [ -n "$cmake" ] || cmake="3.22.1"
+          missing=()
+          [ -d "$ANDROID_HOME/platforms/android-36" ] || missing+=("platforms;android-36")
+          [ -d "$ANDROID_HOME/build-tools/36.0.0" ] || missing+=("build-tools;36.0.0")
+          [ -d "$ANDROID_HOME/ndk/$ndk" ] || missing+=("ndk;$ndk")
+          [ -d "$ANDROID_HOME/cmake/$cmake" ] || missing+=("cmake;$cmake")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "Installing missing SDK packages: ${missing[*]}"
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "${missing[@]}" >/dev/null
+          else
+            echo "All Android SDK parts preinstalled (ndk=$ndk, cmake=$cmake)"
+          fi
+          { echo "ndk=$ndk"; echo "cmake=$cmake"; } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v4
+      - name: Cache prebuilt native libraries
+        id: native-cache
+        uses: actions/cache@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-${{ hashFiles('src/android/**/*.gradle.kts', 'src/android/gradle/**') }}
-          restore-keys: gradle-
+          path: ~/prebuilt-native
+          key: native-arm64-v1-${{ steps.sdk.outputs.ndk }}-${{ hashFiles('src/android/app/src/main/cpp/**') }}
 
-      - name: Test
-        working-directory: src/android
-        run: ./gradlew --no-daemon test
+      - name: Cache Whisper speech model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/hex
+          key: whisper-model-v1-${{ hashFiles('src/android/app/build.gradle.kts') }}
+          restore-keys: whisper-model-v1-
 
-      - name: Build
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
+      - name: Test and Build
         working-directory: src/android
         env:
           KEYSTORE_B64: ${{ secrets.HEX_FORK_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.HEX_FORK_KEYSTORE_PASSWORD }}
           BUILD: ${{ steps.plan.outputs.build }}
+          NDK_VERSION: ${{ steps.sdk.outputs.ndk }}
+          CMAKE_VERSION: ${{ steps.sdk.outputs.cmake }}
         run: |
           key="$RUNNER_TEMP/key"; mkdir -p "$key"
           echo "$KEYSTORE_B64" | base64 -d > "$key/fork.jks"
           printf 'storeFile=fork.jks\nkeyAlias=hexfork\nstorePassword=%s\nkeyPassword=%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" > "$key/keystore.properties"
-          # Own app id and name, so it installs beside Sync's Hex Preview and upstream's. Keep ly.anoma.hex as the
-          # Gradle namespace (classes stay ly.anoma.hex.*); the preview build's final app id is exactly APP_ID.
-          APP_ID="$APP_ID" python3 - <<'PY'
-          import os, sys
-          path = "app/build.gradle.kts"
-          app_id = os.environ["APP_ID"]
-          lines = open(path, encoding="utf-8").read().splitlines()
-          id_line = 'applicationId = "ly.anoma.hex"'
-          suffix_line = 'applicationIdSuffix = ".preview"'
-          id_hits = [i for i, l in enumerate(lines) if l.strip() == id_line]
-          suffix_hits = [i for i, l in enumerate(lines) if l.strip() == suffix_line]
-          if len(id_hits) != 1:
-              sys.exit(f"Expected exactly one defaultConfig {id_line!r} in {path}, found {len(id_hits)}")
-          if len(suffix_hits) != 1:
-              sys.exit(f"Expected exactly one preview {suffix_line!r} in {path}, found {len(suffix_hits)}")
-          i = id_hits[0]
-          indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
-          lines[i] = f'{indent}applicationId = "{app_id}"'
-          del lines[suffix_hits[0]]
-          open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
-          print(f"Set applicationId = {app_id}; dropped preview applicationIdSuffix; namespace stays ly.anoma.hex")
-          PY
           APP_NAME="$APP_NAME" python3 - <<'PY'
           import glob, os
           name = os.environ["APP_NAME"]
@@ -161,10 +165,22 @@ jobs:
               with open(path, "w", encoding="utf-8") as f:
                   f.write(text.replace("Hex Preview", name).replace("Hex-Preview", name))
           PY
-          HEX_ANDROID_PREVIEW_KEYSTORE_PROPERTIES="$key/keystore.properties" ./gradlew --no-daemon :app:assemblePreview \
+          HEX_ANDROID_PREVIEW_KEYSTORE_PROPERTIES="$key/keystore.properties" \
+            ./gradlew :app:testPreviewUnitTest :app:assemblePreview \
+            -PhexAppId="$APP_ID" \
             -PhexPreviewBuild="$BUILD" \
-            -PhexPreviewChannel="$UPDATE_URL"
+            -PhexPreviewChannel="$UPDATE_URL" \
+            -PhexNdkVersion="$NDK_VERSION" \
+            -PhexCmakeVersion="$CMAKE_VERSION" \
+            -PhexPrebuiltNativeDir="$HOME/prebuilt-native" \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:SoftRefLRUPolicyMSPerMB=1 -Dfile.encoding=UTF-8" \
+            --no-watch-fs
           rm -rf "$key"
+          if [ ! -f "$HOME/prebuilt-native/arm64-v8a/libhexspeech.so" ]; then
+            mkdir -p "$HOME/prebuilt-native/arm64-v8a"
+            cp app/build/intermediates/cxx/RelWithDebInfo/*/obj/arm64-v8a/libhex*.so "$HOME/prebuilt-native/arm64-v8a/"
+            ls -lh "$HOME/prebuilt-native/arm64-v8a/"
+          fi
 
       - name: Check APK
         id: apk
@@ -184,6 +200,8 @@ jobs:
           cert=$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/.*SHA-256 digest: //p' | head -1 | tr a-f A-F)
           echo "certificate SHA-256: $cert"
           test "$cert" = 4BEBDDBD3F6B994826F4F404D5CB53BD335B7F85B208E141451C4ED4B4665002
+          echo "=== native libraries in APK ==="
+          python3 -c 'import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); print("\n".join(f"{i.file_size:10d}  {i.filename}" for i in z.infolist() if i.filename.endswith(".so")))' "$apk"
           echo "=== merged AndroidManifest.xml ==="
           "$tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml
           echo "=== end merged AndroidManifest.xml ==="
