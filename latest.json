@@ -1,16 +1,16 @@
 {
-  "versionCode": 3349,
-  "versionName": "0.2.4-preview.3349",
+  "versionCode": 3350,
+  "versionName": "0.2.4-preview.3350",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-28",
-  "commit": "2428c30129f6f2a87ee19a3e172cbf91c121c50c",
+  "commit": "bf2c9155d93221865058dd7c4c54d254a5d9165c",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3349/Hexa-0.2.4-preview.3349.apk",
-    "size": 80027382,
-    "sha256": "903ff1a0627ddeaecc36ab9bd41669fb174b65660f1aa4aa3943dab97746fe77"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3350/Hexa-0.2.4-preview.3350.apk",
+    "size": 80043794,
+    "sha256": "79e2c2adf8ccfb992bc46486e5abb6d697d8e38d579b8c6df050afd82dd80ca9"
   },
   "notes": [
-    "Rebuilt from upstream dc6f7271e5d9"
+    "android: transcribe Cohere Nano at pauses while recording, and repack its weights for ARM"
   ]
 }
