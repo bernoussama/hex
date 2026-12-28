@@ -1,16 +1,18 @@
 {
-  "versionCode": 3351,
-  "versionName": "0.2.4-preview.3351",
+  "versionCode": 3355,
+  "versionName": "0.2.4-preview.3355",
   "version": "0.2.4",
   "minSdk": 31,
   "published": "2026-12-28",
-  "commit": "edfbb04683dd5ef660db4c058fb2597db34257f6",
+  "commit": "79d94a48a858021016af5e195ab34f80a609c8c8",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3351/Hexa-0.2.4-preview.3351.apk",
-    "size": 80043790,
-    "sha256": "49bd69ee77dac1bf59deb9dcbec0649d9e2bfb3b88c1e45c50de7d3a7a8759e9"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3355/Hexa-0.2.4-preview.3355.apk",
+    "size": 79691893,
+    "sha256": "eb697c852b607eee95b0c8d7bf50a722c87132e2b5b2d3f5ed4db16f59ff72b4"
   },
   "notes": [
-    "fix(android): detect the dot-product processor from /proc/cpuinfo"
+    "Revert the While dictating lab",
+    "android: run Cohere Nano on tstt, 2.3x faster than transcribe.cpp on ARM",
+    "android: Labs › Words in the field (field text as hints for one dictation) (#4618)"
   ]
 }
