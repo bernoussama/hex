@@ -14,7 +14,7 @@ on:
       branches:
         description: Space-separated fork branches to merge into upstream dev, in order
         type: string
-        default: "in-app-update cohere-nano"
+        default: "in-app-update cohere-nano speedup-android-build"
 
 concurrency: android-mine-release
 
