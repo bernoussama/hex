@@ -155,7 +155,10 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    val candidates: List<DictationLanguage> = emptyList(),
                                    /** Cohere Transcribe 2 Nano is the chosen speech model: dictations in the languages it
                                     * takes run on it, once it is downloaded. */
-                                   val cohereNano: Boolean = false) {
+                                   val cohereNano: Boolean = false,
+                                   /** Labs › Dictation › Words in the field: terms read from the field as this dictation
+                                    * started ([FieldWords]), hints for it alone and never forced spellings. */
+                                   val fieldHints: List<String> = emptyList()) {
     /** The languages the standard model may write in, [spoken] first. */
     val languages get() = candidates.ifEmpty { listOf(spoken) }
     /** These options once the decode chose [heard] among [candidates]: the text is formatted and inserted in it, and it
@@ -163,7 +166,14 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
     fun writtenIn(heard: DictationLanguage) = copy(spoken = heard, translate = translate && heard == DictationLanguage.Spanish)
     /** Whisper's prompt and Parakeet's vocabulary. A translated dictation gets only the custom terms, and off
      * the lab's hints are the terms exactly as they always were. */
-    val recognitionHints get() = if (!learnFixes || translate) vocabulary else hints
+    val recognitionHints: List<String> get() {
+        val base = if (!learnFixes || translate) vocabulary else hints
+        if (translate || fieldHints.isEmpty()) return base
+        val seen = base.mapTo(HashSet()) { it.lowercase() }
+        return base + fieldHints.filter { seen.add(it.lowercase()) }
+    }
+    /** These options with the terms Words in the field read; a translated dictation hints none of them. */
+    fun withFieldHints(terms: List<String>) = if (translate) this else copy(fieldHints = terms)
 }
 
 /** Your languages ([mine]) when set, [fallback] first if it is one of them; else [any] the same way when set; else
@@ -337,6 +347,10 @@ internal class SpeechPreferences(private val context: Context) {
     var whileDictating: WhileDictating
         get() = WhileDictating.matching(prefs.getString("whileDictating", null))
         set(value) { prefs.edit().putString("whileDictating", value.key).apply() }
+    // Labs › Dictation › Words in the field, off by default (FieldWords): only the keyboard reads its field.
+    var fieldWords: Boolean
+        get() = prefs.getBoolean("fieldWords", false)
+        set(value) { prefs.edit().putBoolean("fieldWords", value).apply() }
     fun options(nextEnglish: Boolean?): SpeechOptions {
         val translated = translation && translatable && (nextEnglish ?: true)
         // A translated dictation is English the model wrote: nothing learned applies to it, and it hints nothing.

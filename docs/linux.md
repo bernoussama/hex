@@ -477,7 +477,11 @@ sound card (the first one, unless ALSA's configuration names another), so
 neither a picked microphone nor System default records from the microphone
 named. Hex notices when the sound server lists none of its streams after an
 open; General lists the inputs again, and the **Microphone** row says so and
-suggests installing `pipewire-alsa`, then restarting Hex (#3970).
+suggests installing `pipewire-alsa`, then restarting Hex (#3970). When that
+card has no microphone at all (an HDMI-only first card), ALSA's default fails
+to open before any stream exists; if the sound server lists microphones, Hex
+shows the same note and the open error (in `hex status` and the log) says to
+install `pipewire-alsa` (#4599).
 A dictation whose microphone stops mid-recording keeps the audio heard before
 the loss, as on macOS and Windows: it is transcribed, kept in History and for
 Paste last dictation, and copied instead of pasted (never with Live typing or a
@@ -645,7 +649,12 @@ hex dictation toggle    # one key: start, then stop and transcribe
 hex paste-last          # paste the last dictation again
 hex typed-text          # Labs › Transform typed text: replace the focused field's text
 hex dictation toggle --raw  # dictate without processing: paste the words as heard
+hex model switch        # Labs › Model switch shortcut: swap to the other model, and back
 ```
+
+With Labs › Model switch shortcut on, General still shows **Other model**, the
+model and language `hex model switch` swaps to; only its key is bound in the
+desktop.
 
 For example, hold-to-dictate on F9 in Sway, and a toggle in any desktop that
 runs commands on key presses only:
