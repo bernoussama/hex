@@ -1,16 +1,21 @@
 {
-  "versionCode": 3365,
-  "versionName": "0.2.4-preview.3365",
+  "versionCode": 3452,
+  "versionName": "0.2.4-preview.3452",
   "version": "0.2.4",
   "minSdk": 31,
-  "published": "2026-12-28",
-  "commit": "3c79e2f658a5b37d5d7966e0e497923a6d59b6dd",
+  "published": "2027-01-02",
+  "commit": "f866d3f0096afda2aacbf834fc4e3bae7b7bcc4d",
   "apk": {
-    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3365/Hexa-0.2.4-preview.3365.apk",
-    "size": 79136905,
-    "sha256": "54b0569b872c8b169f3dc33fc46ee71d153514bd9f9e52cd0b23ba55d60af55e"
+    "url": "https://github.com/bernoussama/hex/releases/download/android-mine-3452/Hexa-0.2.4-preview.3452.apk",
+    "size": 80265136,
+    "sha256": "757ba7675ffc15c822d662bc809f61f6f00717fff30abf10104fc58126d09061"
   },
   "notes": [
-    "android: speed up native CMake and Gradle builds"
+    "android: score vocabulary with less work in blood-stt",
+    "android: Cohere nano with your words, through blood-stt",
+    "fix(android): stop Whisper writing em dashes in English dictation (#5008) (#5014)",
+    "android: Labs › Keyboard › Flick the period key opens ! and ? without the hold (#4996) (#4997)",
+    "android: Labs › Keyboard › Offer links, emails and codes, and Delete all copied texts (#4980) (#4984)",
+    "android: Labs › Keyboard › Voice bar from the keyboard switcher (#4949) (#4951)"
   ]
 }
