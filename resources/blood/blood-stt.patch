@@ -134,16 +134,16 @@ index 6eac1f1..92b83d9 100644
      Bias { phrases: out, init_boost, cont_boost }
  }
 diff --git i/pkg/ears/ears/cohere.blood w/pkg/ears/ears/cohere.blood
-index 3fa3a8f..656c1d9 100644
+index 3fa3a8f..575c7ad 100644
 --- i/pkg/ears/ears/cohere.blood
 +++ w/pkg/ears/ears/cohere.blood
-@@ -130,30 +130,183 @@ pub fn Cohere.hear_biased(m: Cohere, x: [f32], language: str, hotwords: [str]) -
+@@ -130,30 +130,190 @@ pub fn Cohere.hear_biased(m: Cohere, x: [f32], language: str, hotwords: [str]) -
          let all = m.hear_all(x, mut line, [], language, hotwords)
          return if all.len() > 0 { all[0].clone() } else { "" }
      }
 -    let bias = ears.bias.Bias.new(m.names, hotwords)
 -    let st = bias.state()
-+    m.hear_among(x, if language.is_empty() { Vec.new() } else { [language.clone()].to_vec() }, hotwords).text
++    m.hear_among(x, if language.is_empty() { Vec.new<str>() } else { [language.clone()].to_vec() }, hotwords).text
 +}
 +
 +/// What was said, and the code of its language.
@@ -173,12 +173,13 @@ index 3fa3a8f..656c1d9 100644
 +    fed = m.told(if languages.is_empty() { "" } else { language })
 +    let told = fed.len()
 +    y = m.pen[0].step(fed[told - 1], told - 1, mut desk)
-+    let sure: Vec<f32> = []
++    // what it made of each place, for the terms
++    let heard: Vec<Vec<f32>> = []
 +    while fed.len() - told < MOST && !ears.writer.looping(fed[told..]) {
          let logits = m.pen[0].pieces.apply_one(y)
 -        let id = if bias.is_empty() { ears.fast.best_of(logits) } else { bias.pick(st, logits, .Some(m.end)) }
 +        let id = ears.fast.best_of(logits)
-+        if hotwords.len() > 0 { sure.push(likely(logits, id)) }
++        if hotwords.len() > 0 { heard.push(logits) }
          if id == m.end { break }
 -        if !bias.is_empty() { bias.advance(mut st, id) }
 -        said.push(id)
@@ -191,7 +192,7 @@ index 3fa3a8f..656c1d9 100644
 +    let said = ears.writer.unlooped(fed[told..])
 +    // a voice that went round in circles says nothing of its words
 +    if hotwords.len() == 0 || said.len() + told != fed.len() { return Heard { text: m.spell(said), language } }
-+    Heard { text: m.termed(mut desk, fed, told, sure, hotwords), language }
++    Heard { text: m.termed(mut desk, fed, told, heard, hotwords), language }
 +}
 +
 +/// The languages it writes.
@@ -247,8 +248,9 @@ index 3fa3a8f..656c1d9 100644
 +    out
 +}
 +
-+/// What was written (`fed[told..]`), with the terms that the sound holds as well; `sure`: how likely each piece was.
-+fn Cohere.termed(m: Cohere, mut desk: Vec<Seen>, fed: [u64], told: u64, sure: [f32], terms: [str]) -> str needs { std.tasks.Tasks } {
++/// What was written (`fed[told..]`), with the terms that the sound holds as well; `heard`: the
++/// logits that each piece was chosen from, the end included.
++fn Cohere.termed(m: Cohere, mut desk: Vec<Seen>, fed: [u64], told: u64, heard: [Vec<f32>], terms: [str]) -> str needs { std.tasks.Tasks } {
 +    let said = fed[told..]
 +    let words = m.written(said)
 +    let texts: Vec<str> = []
@@ -267,15 +269,14 @@ index 3fa3a8f..656c1d9 100644
 +        if p.same { good.push((1000.0, p.term, a, b)); continue }
 +        if looked == ears.terms.PLACES { continue }
 +        looked += 1
-+        let to = std.num.min(b + ears.terms.AFTER, sure.len())
++        let to = std.num.min(b + ears.terms.AFTER, heard.len())
 +        let was: f32 = 0.0
-+        for i in a..to { was += sure[i] }
++        for i in a..to { was += likely(heard[i], if i < said.len() { said[i] } else { m.end }) }
 +        let after = said[b..std.num.min(to, said.len())].to_vec()
 +        if after.len() < to - b { after.push(m.end) }
 +        for f in bias.phrases {
 +            if f.of != p.term { continue }
-+            let more = m.instead(mut desk, kept, fed, told + a, f.next, after) - was
-+            if more > -ears.terms.MARGIN { good.push((more, p.term, a, b)) }
++            if m.instead(mut desk, kept, heard[a], told + a, f.next, after, was) is .Some(more) { good.push((more, p.term, a, b)) }
 +        }
 +    }
 +    // the surest first, and no piece twice
@@ -303,40 +304,46 @@ index 3fa3a8f..656c1d9 100644
 +    out.trim().clone()
 +}
 +
-+/// How likely the phrase `next` is from the `at`th piece on, with `after` behind it.
-+fn Cohere.instead(m: Cohere, mut desk: Vec<Seen>, kept: [(Vec<f32>, Vec<f32>)], fed: [u64], at: u64, next: [Vec<ears.bias.Next>], after: [u64]) -> f32 needs { std.tasks.Tasks } {
++/// How much likelier than `was` the phrase `next` is from the `at`th piece on, with `after` behind it; `first`: the
++/// logits there. None when it is not likely enough to be kept: each piece can only make it less so.
++fn Cohere.instead(m: Cohere, mut desk: Vec<Seen>, kept: [(Vec<f32>, Vec<f32>)], first: [f32], at: u64, next: [Vec<ears.bias.Next>], after: [u64], was: f32) -> Option<f32> needs { std.tasks.Tasks } {
 +    for l in 0..desk.len() {
 +        let own = m.pen[0].blocks[l].own
 +        let row = own.few * (own.q.n() / m.pen[0].heads)
-+        desk[l].k = kept[l].0[..(at - 1) * row].to_vec()
-+        desk[l].v = kept[l].1[..(at - 1) * row].to_vec()
++        desk[l].k = kept[l].0[..at * row].to_vec()
++        desk[l].v = kept[l].1[..at * row].to_vec()
 +    }
 +    let sum: f32 = 0.0
 +    let now = at
-+    let y = m.pen[0].step(fed[at - 1], at - 1, mut desk)
++    let logits = first.to_vec()
 +    let done: u64 = 0
-+    while done < next.len() {
-+        let logits = m.pen[0].pieces.apply_one(y)
-+        let best: Option<ears.bias.Next> = .None
-+        for n in next[done] {
-+            let better = if best is .Some(b) { logits[n.id] > logits[b.id] } else { true }
-+            if better { best = .Some(n) }
++    let left = after.len()
++    while done < next.len() || left > 0 {
++        let id = m.end
++        if done < next.len() {
++            let best: Option<ears.bias.Next> = .None
++            for n in next[done] {
++                let better = if best is .Some(b) { logits[n.id] > logits[b.id] } else { true }
++                if better { best = .Some(n) }
++            }
++            let .Some(b) = best else { return .None }
++            id = b.id
++            done += b.len
++        } else {
++            id = after[after.len() - left]
++            left -= 1
 +        }
-+        let .Some(b) = best else { return -1000.0 }
-+        sum += likely(logits, b.id)
-+        y = m.pen[0].step(b.id, now, mut desk)
++        sum += likely(logits, id)
++        if !(sum - was > -ears.terms.MARGIN) { return .None }
++        if done == next.len() && left == 0 { break }
++        logits = m.pen[0].pieces.apply_one(m.pen[0].step(id, now, mut desk))
 +        now += 1
-+        done += b.len
 +    }
-+    for i in 0..after.len() {
-+        sum += likely(m.pen[0].pieces.apply_one(y), after[i])
-+        if i + 1 < after.len() { y = m.pen[0].step(after[i], now, mut desk); now += 1 }
-+    }
-+    sum
++    .Some(sum - was)
  }
  
  /// What it is told before it writes.
-@@ -178,8 +331,11 @@ pub fn Cohere.hear_all(m: Cohere, x: [f32], mut line: ears.line.Line, vad: [ears
+@@ -178,8 +338,11 @@ pub fn Cohere.hear_all(m: Cohere, x: [f32], mut line: ears.line.Line, vad: [ears
      out
  }
  
@@ -350,7 +357,7 @@ index 3fa3a8f..656c1d9 100644
      let out: Vec<u8> = []
      for id in said {
          let s = m.names[id]
-@@ -188,7 +344,7 @@ fn Cohere.spell(m: Cohere, said: [u64]) -> str {
+@@ -188,7 +351,7 @@ fn Cohere.spell(m: Cohere, said: [u64]) -> str {
              out.push(half(s.byte(3)) * 16 + half(s.byte(4)))
          } else { out.append_move(std.bytes.of_str(s.replace("▁", " "))) }
      }
@@ -359,6 +366,315 @@ index 3fa3a8f..656c1d9 100644
  }
  
  fn half(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else if c >= 'A' { c - 'A' + 10 } else { c - '0' } }
+diff --git i/pkg/ears/ears/linear.blood w/pkg/ears/ears/linear.blood
+index 56bd8b5..42fff62 100644
+--- i/pkg/ears/ears/linear.blood
++++ w/pkg/ears/ears/linear.blood
+@@ -602,44 +602,30 @@ fn halves(w: i32) -> simd<i16, 16> {
+     std.simd.i16x16.load(tmp, 0)
+ }
+ 
+-/// Four rows x 8 outputs (half `h` of each step) over one group, with AVX2.
++/// Four rows x 8 outputs (half `h` of each step) over one group of 4 bit weights, with AVX2.
+ @inline(always)
+ @overflow(wrap)
+-fn dots_avx2(w: [u8], h: u64, q0: [i32], q1: [i32], q2: [i32], q3: [i32], small: bool) -> [simd<i32, 8>; 4] {
++fn dots_avx2(w: [u8], h: u64, q0: [i32], q1: [i32], q2: [i32], q3: [i32]) -> [simd<i32, 8>; 4] {
+     let a0 = std.simd.i32x8.splat(0)
+     let a1 = a0
+     let a2 = a0
+     let a3 = a0
+     let n = w.len() / 64
+-    let each: u64 = if small { 4 } else { 2 }
+-    let q0 = q0[0..n * each]
+-    let q1 = q1[0..n * each]
+-    let q2 = q2[0..n * each]
+-    let q3 = q3[0..n * each]
+-    if small {
+-        let mask = std.simd.i16x16.splat(15)
+-        for b in 0..n {
+-            let v = std.simd.i16x16.load(w, b * 64 + h * 32)
+-            let e0 = v & mask
+-            let e1 = (v >> std.simd.i16x16.splat(4)) & mask
+-            let o0 = (v >> std.simd.i16x16.splat(8)) & mask
+-            let o1 = (v >> std.simd.i16x16.splat(12)) & mask
+-            a0 = a0 + std.simd.i16x16.madd(e0, halves(q0[b * 4])) + std.simd.i16x16.madd(o0, halves(q0[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q0[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q0[b * 4 + 3]))
+-            a1 = a1 + std.simd.i16x16.madd(e0, halves(q1[b * 4])) + std.simd.i16x16.madd(o0, halves(q1[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q1[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q1[b * 4 + 3]))
+-            a2 = a2 + std.simd.i16x16.madd(e0, halves(q2[b * 4])) + std.simd.i16x16.madd(o0, halves(q2[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q2[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q2[b * 4 + 3]))
+-            a3 = a3 + std.simd.i16x16.madd(e0, halves(q3[b * 4])) + std.simd.i16x16.madd(o0, halves(q3[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q3[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q3[b * 4 + 3]))
+-        }
+-    } else {
+-        let mask = std.simd.i16x16.splat(255)
+-        for b in 0..n {
+-            let v = std.simd.i16x16.load(w, b * 64 + h * 32)
+-            let e = v & mask
+-            let o = (v >> std.simd.i16x16.splat(8)) & mask
+-            a0 = a0 + std.simd.i16x16.madd(e, halves(q0[b * 2])) + std.simd.i16x16.madd(o, halves(q0[b * 2 + 1]))
+-            a1 = a1 + std.simd.i16x16.madd(e, halves(q1[b * 2])) + std.simd.i16x16.madd(o, halves(q1[b * 2 + 1]))
+-            a2 = a2 + std.simd.i16x16.madd(e, halves(q2[b * 2])) + std.simd.i16x16.madd(o, halves(q2[b * 2 + 1]))
+-            a3 = a3 + std.simd.i16x16.madd(e, halves(q3[b * 2])) + std.simd.i16x16.madd(o, halves(q3[b * 2 + 1]))
+-        }
++    let q0 = q0[0..n * 4]
++    let q1 = q1[0..n * 4]
++    let q2 = q2[0..n * 4]
++    let q3 = q3[0..n * 4]
++    let mask = std.simd.i16x16.splat(15)
++    for b in 0..n {
++        let v = std.simd.i16x16.load(w, b * 64 + h * 32)
++        let e0 = v & mask
++        let e1 = (v >> std.simd.i16x16.splat(4)) & mask
++        let o0 = (v >> std.simd.i16x16.splat(8)) & mask
++        let o1 = (v >> std.simd.i16x16.splat(12)) & mask
++        a0 = a0 + std.simd.i16x16.madd(e0, halves(q0[b * 4])) + std.simd.i16x16.madd(o0, halves(q0[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q0[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q0[b * 4 + 3]))
++        a1 = a1 + std.simd.i16x16.madd(e0, halves(q1[b * 4])) + std.simd.i16x16.madd(o0, halves(q1[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q1[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q1[b * 4 + 3]))
++        a2 = a2 + std.simd.i16x16.madd(e0, halves(q2[b * 4])) + std.simd.i16x16.madd(o0, halves(q2[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q2[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q2[b * 4 + 3]))
++        a3 = a3 + std.simd.i16x16.madd(e0, halves(q3[b * 4])) + std.simd.i16x16.madd(o0, halves(q3[b * 4 + 1])) + std.simd.i16x16.madd(e1, halves(q3[b * 4 + 2])) + std.simd.i16x16.madd(o1, halves(q3[b * 4 + 3]))
+     }
+     [a0, a1, a2, a3]
+ }
+@@ -818,6 +804,183 @@ fn step8(mut f: [f32], at: u64, d: simd<i32, 8>, off: i32, sa: f32, sw: simd<f32
+     ears.num.mad8(at8(f, at), v, all8(sa) * sw).store_slice(mut f, at)
+ }
+ 
++/// Four rows x one panel of bytes into `t`, with AVX2. Each pair of activations meets both halves of
++/// the step, so that it is loaded once.
++@inline(always)
++@overflow(wrap)
++fn tile_avx2(panel: [u8], scales: [f32], act: Act, r: [u64; 4], k: u64, g: u64, mut t: [f32]) {
++    let ng = k / g
++    let gw = g / 2
++    let n = g / 4
++    let zero = std.simd.i32x8.splat(0)
++    let mask = std.simd.i16x16.splat(255)
++    let high = std.simd.i16x16.splat(8)
++    let f0 = all8(0.0)
++    let h0 = all8(0.0)
++    let q0 = act.pairs[r[0] * k / 2..(r[0] + 1) * k / 2]
++    let s0 = act.s[r[0] * ng..(r[0] + 1) * ng]
++    let sum0 = act.sum[r[0] * ng..(r[0] + 1) * ng]
++    let f1 = all8(0.0)
++    let h1 = all8(0.0)
++    let q1 = act.pairs[r[1] * k / 2..(r[1] + 1) * k / 2]
++    let s1 = act.s[r[1] * ng..(r[1] + 1) * ng]
++    let sum1 = act.sum[r[1] * ng..(r[1] + 1) * ng]
++    let f2 = all8(0.0)
++    let h2 = all8(0.0)
++    let q2 = act.pairs[r[2] * k / 2..(r[2] + 1) * k / 2]
++    let s2 = act.s[r[2] * ng..(r[2] + 1) * ng]
++    let sum2 = act.sum[r[2] * ng..(r[2] + 1) * ng]
++    let f3 = all8(0.0)
++    let h3 = all8(0.0)
++    let q3 = act.pairs[r[3] * k / 2..(r[3] + 1) * k / 2]
++    let s3 = act.s[r[3] * ng..(r[3] + 1) * ng]
++    let sum3 = act.sum[r[3] * ng..(r[3] + 1) * ng]
++    for c in 0..ng {
++        let w = panel[c * n * 64..(c + 1) * n * 64]
++        let p0 = q0[c * gw..(c + 1) * gw]
++        let a0 = zero
++        let b0 = zero
++        let p1 = q1[c * gw..(c + 1) * gw]
++        let a1 = zero
++        let b1 = zero
++        let p2 = q2[c * gw..(c + 1) * gw]
++        let a2 = zero
++        let b2 = zero
++        let p3 = q3[c * gw..(c + 1) * gw]
++        let a3 = zero
++        let b3 = zero
++        for b in 0..n {
++            let v = std.simd.i16x16.load(w, b * 64)
++            let e = v & mask
++            let o = (v >> high) & mask
++            let v = std.simd.i16x16.load(w, b * 64 + 32)
++            let d = v & mask
++            let u = (v >> high) & mask
++            let x = halves(p0[b * 2])
++            a0 = a0 + std.simd.i16x16.madd(e, x)
++            b0 = b0 + std.simd.i16x16.madd(d, x)
++            let x = halves(p0[b * 2 + 1])
++            a0 = a0 + std.simd.i16x16.madd(o, x)
++            b0 = b0 + std.simd.i16x16.madd(u, x)
++            let x = halves(p1[b * 2])
++            a1 = a1 + std.simd.i16x16.madd(e, x)
++            b1 = b1 + std.simd.i16x16.madd(d, x)
++            let x = halves(p1[b * 2 + 1])
++            a1 = a1 + std.simd.i16x16.madd(o, x)
++            b1 = b1 + std.simd.i16x16.madd(u, x)
++            let x = halves(p2[b * 2])
++            a2 = a2 + std.simd.i16x16.madd(e, x)
++            b2 = b2 + std.simd.i16x16.madd(d, x)
++            let x = halves(p2[b * 2 + 1])
++            a2 = a2 + std.simd.i16x16.madd(o, x)
++            b2 = b2 + std.simd.i16x16.madd(u, x)
++            let x = halves(p3[b * 2])
++            a3 = a3 + std.simd.i16x16.madd(e, x)
++            b3 = b3 + std.simd.i16x16.madd(d, x)
++            let x = halves(p3[b * 2 + 1])
++            a3 = a3 + std.simd.i16x16.madd(o, x)
++            b3 = b3 + std.simd.i16x16.madd(u, x)
++        }
++        let sw0 = at8(scales, c * NR)
++        let sw1 = at8(scales, c * NR + 8)
++        f0 = plus(f0, a0, 128 * sum0[c], s0[c], sw0)
++        h0 = plus(h0, b0, 128 * sum0[c], s0[c], sw1)
++        f1 = plus(f1, a1, 128 * sum1[c], s1[c], sw0)
++        h1 = plus(h1, b1, 128 * sum1[c], s1[c], sw1)
++        f2 = plus(f2, a2, 128 * sum2[c], s2[c], sw0)
++        h2 = plus(h2, b2, 128 * sum2[c], s2[c], sw1)
++        f3 = plus(f3, a3, 128 * sum3[c], s3[c], sw0)
++        h3 = plus(h3, b3, 128 * sum3[c], s3[c], sw1)
++    }
++    f0.store_slice(mut t, 0)
++    h0.store_slice(mut t, 8)
++    f1.store_slice(mut t, 16)
++    h1.store_slice(mut t, 24)
++    f2.store_slice(mut t, 32)
++    h2.store_slice(mut t, 40)
++    f3.store_slice(mut t, 48)
++    h3.store_slice(mut t, 56)
++}
++
++/// One row x four panels of bytes into `t`, with AVX2.
++@inline(always)
++@overflow(wrap)
++fn across_avx2(panels: [u8], scales: [f32], act: Act, r: u64, k: u64, g: u64, mut t: [f32]) {
++    let ng = k / g
++    let gw = g / 2
++    let n = g / 4
++    let pb = panels.len() / 4
++    let zero = std.simd.i32x8.splat(0)
++    let mask = std.simd.i16x16.splat(255)
++    let high = std.simd.i16x16.splat(8)
++    let q = act.pairs[r * k / 2..(r + 1) * k / 2]
++    let f0 = all8(0.0)
++    let h0 = all8(0.0)
++    let sc0 = scales[0 * ng * NR..1 * ng * NR]
++    let f1 = all8(0.0)
++    let h1 = all8(0.0)
++    let sc1 = scales[1 * ng * NR..2 * ng * NR]
++    let f2 = all8(0.0)
++    let h2 = all8(0.0)
++    let sc2 = scales[2 * ng * NR..3 * ng * NR]
++    let f3 = all8(0.0)
++    let h3 = all8(0.0)
++    let sc3 = scales[3 * ng * NR..4 * ng * NR]
++    for c in 0..ng {
++        let p = q[c * gw..(c + 1) * gw]
++        let off = 128 * act.sum[r * ng + c]
++        let s = act.s[r * ng + c]
++        let w0 = panels[0 * pb + c * n * 64..0 * pb + (c + 1) * n * 64]
++        let a0 = zero
++        let b0 = zero
++        let w1 = panels[1 * pb + c * n * 64..1 * pb + (c + 1) * n * 64]
++        let a1 = zero
++        let b1 = zero
++        let w2 = panels[2 * pb + c * n * 64..2 * pb + (c + 1) * n * 64]
++        let a2 = zero
++        let b2 = zero
++        let w3 = panels[3 * pb + c * n * 64..3 * pb + (c + 1) * n * 64]
++        let a3 = zero
++        let b3 = zero
++        for b in 0..n {
++            let x = halves(p[b * 2])
++            let y = halves(p[b * 2 + 1])
++            let v = std.simd.i16x16.load(w0, b * 64)
++            a0 = a0 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w0, b * 64 + 32)
++            b0 = b0 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w1, b * 64)
++            a1 = a1 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w1, b * 64 + 32)
++            b1 = b1 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w2, b * 64)
++            a2 = a2 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w2, b * 64 + 32)
++            b2 = b2 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w3, b * 64)
++            a3 = a3 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++            let v = std.simd.i16x16.load(w3, b * 64 + 32)
++            b3 = b3 + std.simd.i16x16.madd(v & mask, x) + std.simd.i16x16.madd((v >> high) & mask, y)
++        }
++        f0 = plus(f0, a0, off, s, at8(sc0, c * NR))
++        h0 = plus(h0, b0, off, s, at8(sc0, c * NR + 8))
++        f1 = plus(f1, a1, off, s, at8(sc1, c * NR))
++        h1 = plus(h1, b1, off, s, at8(sc1, c * NR + 8))
++        f2 = plus(f2, a2, off, s, at8(sc2, c * NR))
++        h2 = plus(h2, b2, off, s, at8(sc2, c * NR + 8))
++        f3 = plus(f3, a3, off, s, at8(sc3, c * NR))
++        h3 = plus(h3, b3, off, s, at8(sc3, c * NR + 8))
++    }
++    f0.store_slice(mut t, 0)
++    h0.store_slice(mut t, 8)
++    f1.store_slice(mut t, 16)
++    h1.store_slice(mut t, 24)
++    f2.store_slice(mut t, 32)
++    h2.store_slice(mut t, 40)
++    f3.store_slice(mut t, 48)
++    h3.store_slice(mut t, 56)
++}
++
+ /// Four rows x one panel into `t` (4 x 16 values, no bias yet). `r`: the four rows' places in `act`.
+ @inline(never)
+ @overflow(wrap)
+@@ -843,6 +1006,11 @@ fn Quant.tile(b: Quant, act: Act, r: [u64; 4], jp: u64, mut t: [f32]) {
+         }
+         return
+     }
++    if b.isa is .Avx2 && !b.small {
++        // groups of 32, the usual ones, have their own copy here too
++        if g == 32 { tile_avx2(panel, scales, act, r, k, 32, mut t) } else { tile_avx2(panel, scales, act, r, k, g, mut t) }
++        return
++    }
+     t.fill(0.0)
+     // the words of `act.q`, or their two halves
+     let gw = if b.isa is .Sdot { g / 4 } else { g / 2 }
+@@ -861,7 +1029,7 @@ fn Quant.tile(b: Quant, act: Act, r: [u64; 4], jp: u64, mut t: [f32]) {
+                 if b.small && g == 64 { dots_sdot(panel[c * 512..c * 512 + 512], h, q0, q1, q2, q3, true) } else if b.small && g == 32 { dots_sdot(panel[c * 256..c * 256 + 256], h, q0, q1, q2, q3, true) } else if b.small { dots_sdot(w, h, q0, q1, q2, q3, true) } else { dots_sdot(w, h, q0, q1, q2, q3, false) }
+             } else {
+                 // the usual groups of 32 have their own copy here too
+-                if b.small && g == 32 { dots_avx2(panel[c * 256..c * 256 + 256], h, q0, q1, q2, q3, true) } else if b.small { dots_avx2(w, h, q0, q1, q2, q3, true) } else { dots_avx2(w, h, q0, q1, q2, q3, false) }
++                if g == 32 { dots_avx2(panel[c * 256..c * 256 + 256], h, q0, q1, q2, q3) } else { dots_avx2(w, h, q0, q1, q2, q3) }
+             }
+             step8(mut t, 0 + h * 8, d[0], offs * act.sum[r[0] * ng + c], act.s[r[0] * ng + c], sw)
+             step8(mut t, 16 + h * 8, d[1], offs * act.sum[r[1] * ng + c], act.s[r[1] * ng + c], sw)
+@@ -873,7 +1041,7 @@ fn Quant.tile(b: Quant, act: Act, r: [u64; 4], jp: u64, mut t: [f32]) {
+ 
+ /// Can a single row be done by itself?
+ @inline
+-fn alone(isa: ears.cpu.Isa) -> bool { !(isa is .Avx2) }
++fn Quant.alone(b: Quant) -> bool { !(b.isa is .Avx2 && b.small) }
+ 
+ /// Row `r` of `act` x the four panels from `jp` on, into `t`.
+ @inline(never)
+@@ -898,6 +1066,10 @@ fn Quant.across(b: Quant, act: Act, r: u64, jp: u64, mut t: [f32]) {
+         }
+         return
+     }
++    if b.isa is .Avx2 {
++        if b.group == 32 { across_avx2(panels, scales, act, r, b.k, 32, mut t) } else { across_avx2(panels, scales, act, r, b.k, b.group, mut t) }
++        return
++    }
+     if b.small && b.group == 32 {
+         across_vnni(panels, scales, act, r, b.k, 32, mut t, true)
+     } else if b.small {
+@@ -924,7 +1096,7 @@ fn Quant.some(b: Quant, act: Act, first: u64, bias: [f32], mut out: [f32]) {
+     let j0: u64 = 0
+     while j0 < out.len() {
+         let jp = first + j0 / NR
+-        let four = alone(b.isa) && jp + 4 <= np
++        let four = b.alone() && jp + 4 <= np
+         if four { b.across(act, 0, jp, mut t) } else { b.tile(act, [0, 0, 0, 0], jp, mut t) }
+         for q in 0..if four { 4u64 } else { 1 } {
+             if j0 >= out.len() { break }
+@@ -951,7 +1123,7 @@ pub fn Quant.run(b: Quant, a: [f32], m: u64, bias: [f32], mut out: [f32]) {
+         let rows = if i0 + BLOCK < m { BLOCK } else { m - i0 }
+         act.fill(a[i0 * k..(i0 + rows) * k], rows, k, b.group, b.isa)
+         // one or two rows left over: each by itself, over four panels at a time
+-        let single_rows: u64 = if alone(b.isa) && np >= 4 && rows % 4 <= 2 { rows % 4 } else { 0 }
++        let single_rows: u64 = if b.alone() && np >= 4 && rows % 4 <= 2 { rows % 4 } else { 0 }
+         for jp in 0..np {
+             let j0 = jp * NR
+             let cols = if n - j0 < NR { n - j0 } else { NR }
 diff --git i/pkg/ears/ears/terms.blood w/pkg/ears/ears/terms.blood
 new file mode 100644
 index 0000000..8d21d3d
