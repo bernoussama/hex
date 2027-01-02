@@ -134,7 +134,7 @@ index 6eac1f1..92b83d9 100644
      Bias { phrases: out, init_boost, cont_boost }
  }
 diff --git i/pkg/ears/ears/cohere.blood w/pkg/ears/ears/cohere.blood
-index 3fa3a8f..575c7ad 100644
+index 3fa3a8f..f527c9d 100644
 --- i/pkg/ears/ears/cohere.blood
 +++ w/pkg/ears/ears/cohere.blood
 @@ -130,30 +130,190 @@ pub fn Cohere.hear_biased(m: Cohere, x: [f32], language: str, hotwords: [str]) -
@@ -366,6 +366,19 @@ index 3fa3a8f..575c7ad 100644
  }
  
  fn half(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else if c >= 'A' { c - 'A' + 10 } else { c - '0' } }
+@@ -240,9 +403,10 @@ pub fn Cohere.load(g: ears.gguf.Gguf, b: [u8]) -> Cohere needs { ears.card.Cards
+         })
+     }
+     let m = Cohere { ear, pen, names: g.pieces.clone(), before: Vec.new(), end: g.setting("tokenizer.ggml.eos_token_id", 1, all - 1)? }
+-    // its form: marks and capitals, and what is said without the "uh" and the words said twice
++    // its form: marks and capitals, and every word as it was said: asked for a "clean" text, it leaves out real words too
+     let before: Vec<u64> = []
+-    for k in ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|clean|>"] {
++    let style = g.word("stt.cohere_v2.prompt.default_transcript_style", "verbatim")
++    for k in ["▁", "<|startofcontext|>", "<|startoftranscript|>", "<|pnc|>", "<|$style|>"] {
+         if m.find(k) is .Some(id) { before.push(id) } else { fail ears.tensors.Wrong { why: "model file: not a Cohere Transcribe known here" } }
+     }
+     m.before = before
 diff --git i/pkg/ears/ears/linear.blood w/pkg/ears/ears/linear.blood
 index 56bd8b5..42fff62 100644
 --- i/pkg/ears/ears/linear.blood
