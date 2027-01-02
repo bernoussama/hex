@@ -1,0 +1,188 @@
+# Builds Hex for Linux x86-64 from upstream anomalyco/hex dev merged with selected fork branches, as
+# android-mine.yml does for Android. Manual only. With publish, the build becomes a release signed with the fork's
+# key (HEX_RELEASE_SIGNING_KEY), and the manifest on the hex/desktop release, which installs of the fork follow
+# with upstream's own updater, names it.
+name: Linux mine build
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a release and point the fork's Linux installs at it
+        type: boolean
+        default: false
+      branches:
+        description: Space-separated fork branches to merge into upstream dev, in order
+        type: string
+        default: blood-stt
+
+concurrency: linux-mine-release
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      upstream: ${{ steps.plan.outputs.upstream }}
+      commit: ${{ steps.plan.outputs.commit }}
+    steps:
+      - name: Merge the branches into upstream dev
+        id: plan
+        env:
+          BRANCHES: ${{ inputs.branches }}
+          URL: https://github.com/${{ github.repository }}.git
+        run: |
+          git init -q src && cd src
+          git config user.name github-actions
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add origin "$URL"
+          git fetch -q --filter=blob:none https://github.com/anomalyco/hex.git dev
+          git checkout -q --detach FETCH_HEAD
+          upstream=$(git rev-parse HEAD)
+          git fetch -q --filter=blob:none origin 'refs/tags/linux-mine-*:refs/tags/linux-mine-*'
+          read -ra branches <<< "$BRANCHES"
+          [ "${#branches[@]}" -gt 0 ] || { echo "::error::No branches given." >&2; exit 1; }
+          for b in "${branches[@]}"; do
+            git check-ref-format "refs/heads/$b" || { echo "::error::Invalid branch name: $b" >&2; exit 1; }
+            git fetch -q --filter=blob:none origin "refs/heads/$b:refs/remotes/origin/$b"
+            git merge -q --no-ff --no-edit "origin/$b" ||
+              { echo "::error::Branch '$b' conflicts with upstream dev or an earlier branch; resolve it on '$b'." >&2; exit 1; }
+          done
+          # The version is only a name to the updater; the commit count keeps it growing.
+          last=$(git tag -l 'linux-mine-*' --sort=-v:refname | head -1)
+          build=$(git rev-list --count HEAD)
+          [ -z "$last" ] || [ "$build" -gt "${last#linux-mine-}" ] || build=$((${last#linux-mine-} + 1))
+          git log --no-merges --format='%s' "${last:-$upstream}..HEAD" | tr -d '\000-\010\013-\037' | head -40 > ../notes.txt
+          [ -s ../notes.txt ] || echo "Rebuilt from upstream ${upstream:0:12}" > ../notes.txt
+          commit=$(git rev-parse HEAD)
+          git update-ref refs/heads/merged HEAD
+          git bundle create ../merged.bundle merged "^$upstream"
+          { echo "version=0.0.0-dev-$build"; echo "tag=linux-mine-$build"
+            echo "upstream=$upstream"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: source
+          path: |
+            merged.bundle
+            notes.txt
+          retention-days: 1
+
+  # Runs repository code, so it has no secrets.
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      HEX_VERSION: ${{ needs.plan.outputs.version }}
+      HEX_BUILD_CHANNEL: dev
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: source
+      - &checkout
+        name: Check out the merged source
+        env:
+          UPSTREAM: ${{ needs.plan.outputs.upstream }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          git init -q src && cd src
+          git remote add origin https://github.com/anomalyco/hex.git
+          git fetch -q --filter=blob:none origin "$UPSTREAM:refs/heads/upstream"
+          git fetch -q ../merged.bundle merged
+          git checkout -q --detach "$COMMIT"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - name: Build
+        working-directory: src
+        env:
+          HEX_RELEASE_DIST: ${{ github.workspace }}/dist
+          CARGO_BUILD_JOBS: 4
+          OPENSSL_NO_VENDOR: 1
+          CC: clang
+          CXX: clang++
+        run: |
+          executable=$(scripts/build-linux-release.sh)
+          bash .github/release/check-glibc-floor.sh "$executable"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hex-linux-x64
+          path: dist/hex-*-linux-x64
+          retention-days: 7
+
+  test:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BLA_VENDOR: OpenBLAS
+      OPENSSL_NO_VENDOR: "1"
+      HEX_NO_AUDIO: "1"
+      CC: clang
+      CXX: clang++
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: source
+      - *checkout
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2
+        with:
+          tool: cargo-nextest
+      - name: Install native libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake pkg-config python3 libasound2-dev libssl-dev libgtk-3-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libopenblas-dev libvulkan-dev glslc libshaderc-dev
+      - name: Test what the fork changes
+        working-directory: src
+        run: |
+          cargo nextest run --locked --bin hex --no-fail-fast \
+            -E 'test(updater) | test(blood) | test(learn) | test(correction) | test(vocabulary) | test(app_settings)'
+
+  publish:
+    if: inputs.publish
+    needs: [plan, build, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEX_VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      UPSTREAM: ${{ needs.plan.outputs.upstream }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: hex-linux-x64
+          path: dist
+      - *checkout
+      - name: Sign
+        env:
+          HEX_RELEASE_SIGNING_KEY: ${{ secrets.HEX_RELEASE_SIGNING_KEY }}
+        run: bash src/.github/release/sign-linux.sh dist
+      - name: Publish the build, then point installs at it
+        run: |
+          previous=
+          if gh release view hex/desktop -R "$REPO" > /dev/null 2>&1; then
+            if gh release download hex/desktop -R "$REPO" -p dev-notes.json -D previous; then previous=previous/dev-notes.json; fi
+          else
+            gh release create hex/desktop -R "$REPO" --prerelease --latest=false --title "Hex for Linux: update channel" \
+              --notes "What installs of this fork check for updates. The builds are the linux-mine releases."
+          fi
+          bash src/.github/release/fork-manifest.sh dist notes.txt $previous
+          { sed 's/^/- /' notes.txt; printf '\nBuilt from upstream anomalyco/hex dev at %s.\n' "${UPSTREAM:0:12}"; } > release.md
+          git -C src push -q "https://x-access-token:$GH_TOKEN@github.com/$REPO.git" "$COMMIT:refs/tags/$TAG"
+          gh release create "$TAG" -R "$REPO" --verify-tag --latest=false --title "Hex for Linux $HEX_VERSION" \
+            --notes-file release.md "dist/hex-$HEX_VERSION-linux-x64" "dist/hex-$HEX_VERSION-linux-x64.sig"
+          gh release upload hex/desktop -R "$REPO" --clobber dist/dev-notes.json
+          gh release upload hex/desktop -R "$REPO" --clobber dist/dev.json
