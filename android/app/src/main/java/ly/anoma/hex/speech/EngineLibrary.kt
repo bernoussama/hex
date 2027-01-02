@@ -22,12 +22,17 @@ internal fun loadEngineLibrary(): String {
 private val V82 = listOf("fphp", "asimdhp", "crc32", "atomics", "asimdrdm", "asimddp")
 
 /** Whether every core /proc/cpuinfo lists has them. */
-internal fun hasV82(cpuInfo: String?): Boolean {
+internal fun hasV82(cpuInfo: String?) = everyCoreHas(V82, cpuInfo)
+
+/** Whether the processor runs libhexears.so, built for a Cortex-A76: [V82] and its newer load instructions. */
+internal fun runsBlood(cpuInfo: String?) = everyCoreHas(V82 + "lrcpc", cpuInfo)
+
+private fun everyCoreHas(features: List<String>, cpuInfo: String?): Boolean {
     val cores = cpuInfo.orEmpty().lineSequence().filter { it.startsWith("Features") }
         .map { it.substringAfter(':').trim().split(' ').toSet() }.toList()
-    return cores.isNotEmpty() && cores.all { it.containsAll(V82) }
+    return cores.isNotEmpty() && cores.all { it.containsAll(features) }
 }
 
 /** /proc/cpuinfo, which an app can read. /proc/self/auxv, with the same facts, is closed to one that isn't
  * debuggable. */
-private fun cpuInfo(): String? = runCatching { File("/proc/cpuinfo").readText() }.getOrNull()
+internal fun cpuInfo(): String? = runCatching { File("/proc/cpuinfo").readText() }.getOrNull()

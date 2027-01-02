@@ -53,9 +53,11 @@ class CohereNanoTest {
         assertFalse(hasV82("$all\nFeatures\t: fp asimd crc32\n"))
         assertFalse(hasV82("processor\t: 0\n"))
         assertFalse(hasV82(null))
+        assertFalse(runsBlood(all))
+        assertTrue(runsBlood("$all lrcpc"))
     }
     @Test fun everyModelAddressIsOneTheDownloaderOpens() {
-        for (model in listOf(ModelStore.small, ModelStore.english, ModelStore.cohere))
+        for (model in listOf(ModelStore.small, ModelStore.english, ModelStore.cohere, ModelStore.cohereWords))
             assertTrue(model.url, modelSource(URL(model.url)))
         assertTrue(modelSource(URL("https://release-assets.githubusercontent.com/asset")))
         assertFalse(modelSource(URL("http://github.com/model")))

@@ -156,6 +156,8 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Cohere Transcribe 2 Nano is the chosen speech model: dictations in the languages it
                                     * takes run on it, once it is downloaded. */
                                    val cohereNano: Boolean = false,
+                                   /** That model runs with custom vocabulary ([CohereWords]). */
+                                   val cohereWords: Boolean = false,
                                    /** Labs › Dictation › Words in the field: terms read from the field as this dictation
                                     * started ([FieldWords]), hints for it alone and never forced spellings. */
                                    val fieldHints: List<String> = emptyList()) {
@@ -315,6 +317,11 @@ internal class SpeechPreferences(private val context: Context) {
     var cohereNano: Boolean
         get() = prefs.getBoolean("cohereNano", false)
         set(value) { prefs.edit().putBoolean("cohereNano", value).apply() }
+    // Dictate with › Cohere nano with your words: the same model on the engine that takes vocabulary. Means nothing
+    // while [cohereNano] is off.
+    var cohereWords: Boolean
+        get() = prefs.getBoolean("cohereWords", false)
+        set(value) { prefs.edit().putBoolean("cohereWords", value).apply() }
     // Labs › Pick the English model for this phone, off by default (ModelChoice).
     var pickModel: Boolean
         get() = prefs.getBoolean("pickModel", false)
@@ -356,6 +363,6 @@ internal class SpeechPreferences(private val context: Context) {
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
             vocabulary, fastEnglish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
-            if (customVocabulary) wordReplacements else emptyList(), candidates, cohereNano)
+            if (customVocabulary) wordReplacements else emptyList(), candidates, cohereNano, cohereWords)
     }
 }

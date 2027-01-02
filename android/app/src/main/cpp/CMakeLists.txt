@@ -148,3 +148,14 @@ target_link_libraries(hexnano PRIVATE m)
 target_link_options(hexnano PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexnano POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexnano> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
+
+# The same model with custom vocabulary through blood-stt, checked in as libhexears.so (blood/README.md), behind the JNI
+# entry points in libhexblood.so.
+add_library(hexears SHARED IMPORTED)
+set_target_properties(hexears PROPERTIES IMPORTED_LOCATION ${CMAKE_CURRENT_LIST_DIR}/blood/${ANDROID_ABI}/libhexears.so)
+add_library(hexblood SHARED hexblood.cpp)
+target_compile_features(hexblood PRIVATE cxx_std_17)
+target_link_libraries(hexblood PRIVATE hexears)
+target_link_options(hexblood PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+add_custom_command(TARGET hexblood POST_BUILD VERBATIM
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexblood> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)

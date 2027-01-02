@@ -1,5 +1,6 @@
 # Fails the build if a native library imports a call that starts, replaces or traces a process, or loads a shared
-# object, or exports anything but JNI entry points.
+# object, or exports anything but JNI entry points (or, for the checked-in
+# blood/libhexears.so, the C interface libhexblood.so calls).
 execute_process(COMMAND "${NM}" -D --undefined-only "${LIB}" OUTPUT_VARIABLE imports COMMAND_ERROR_IS_FATAL ANY)
 foreach(name fork execlp execve prctl dlopen system)
     if(imports MATCHES " U ${name}(@|\n)")
@@ -9,8 +10,12 @@ endforeach()
 execute_process(COMMAND "${NM}" -D --defined-only "${LIB}" OUTPUT_VARIABLE exports COMMAND_ERROR_IS_FATAL ANY)
 string(REGEX REPLACE "\n$" "" exports "${exports}")
 string(REPLACE "\n" ";" exports "${exports}")
+set(allowed "Java_[A-Za-z0-9_]+|JNI_OnLoad|JNI_OnUnload")
+if(LIB MATCHES "/libhexears\\.so$")
+    set(allowed "(bs|blood)_[a-z_]+")
+endif()
 foreach(line IN LISTS exports)
-    if(NOT line MATCHES " (Java_[A-Za-z0-9_]+|JNI_OnLoad|JNI_OnUnload)(@|$)")
+    if(NOT line MATCHES " (${allowed})(@|$)")
         message(FATAL_ERROR "${LIB} exports more than JNI entry points: ${line}")
     endif()
 endforeach()

@@ -65,6 +65,10 @@ internal class ModelStore private constructor(private val name: String, private 
         /** The optional speech model: Cohere Transcribe 2 Nano, 8-bit, in tstt's format, as tstt's authors converted it. */
         val cohere = ModelStore("cohere-transcribe-2.0-nano", 445565308L, "f0a4de440b240bf4703122749826814f3f21194d1568dac0f14887fcc48762fe",
             "https://github.com/spelabs-ai/tstt/releases/download/v0.3.0/cohere_nano.q8.tstt", "tstt", wifiFirst = true)
+        /** The same model for [CohereWords], as transcribe.cpp's authors converted it: the file desktop Hex uses. */
+        val cohereWords = ModelStore("cohere-transcribe-2.0-nano-q8", 527797280L, "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+            "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
+            "gguf", wifiFirst = true)
         /** The same model as builds up to 3351 downloaded it, for transcribe.cpp. */
         private const val OLD_COHERE = "cohere-transcribe-2.0-nano-96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81.gguf"
         /** Whether an earlier build's Cohere Nano file is still on the phone. */

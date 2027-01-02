@@ -113,7 +113,8 @@ val configuredNdkVersion = providers.gradleProperty("hexNdkVersion").orNull?.tri
 val configuredCmakeVersion = providers.gradleProperty("hexCmakeVersion").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "3.22.1"
 val nativeCompilerLauncher = providers.gradleProperty("hexNativeCompilerLauncher").orNull?.trim()?.takeIf { it.isNotEmpty() }
 val prebuiltNativeDir = providers.gradleProperty("hexPrebuiltNativeDir").orNull?.trim()?.takeIf { it.isNotEmpty() }?.let(::file)
-val requiredNativeLibs = listOf("libhexspeech.so", "libhexenglish.so", "libhexenglish_v82.so", "libhexnano.so")
+val requiredNativeLibs = listOf("libhexspeech.so", "libhexenglish.so", "libhexenglish_v82.so", "libhexnano.so",
+    "libhexblood.so", "libhexears.so")
 val usePrebuiltNative = prebuiltNativeDir != null &&
     requiredNativeLibs.all { prebuiltNativeDir.resolve("arm64-v8a/$it").isFile }
 
@@ -138,7 +139,7 @@ android {
                 if (nativeCompilerLauncher != null) {
                     arguments += "-DANDROID_CCACHE=$nativeCompilerLauncher"
                 }
-                targets += listOf("hexspeech", "hexenglish", "hexenglish_v82", "hexnano")
+                targets += listOf("hexspeech", "hexenglish", "hexenglish_v82", "hexnano", "hexblood")
             }
         }
     }

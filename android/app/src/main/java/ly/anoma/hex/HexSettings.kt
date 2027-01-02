@@ -202,7 +202,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     var forgetting by remember { mutableStateOf(false) }
     val english = ModelStore.english.state.collectAsState().value
     val cohereNano = remember(revision) { speech.cohereNano }
-    val cohereModel = ModelStore.cohere.state.collectAsState().value
+    val cohereWords = remember(revision) { speech.cohereWords }
+    val cohereStore = if (cohereWords) ModelStore.cohereWords else ModelStore.cohere
+    val cohereModel = cohereStore.state.collectAsState().value
     var signatureDraft by remember { mutableStateOf(speech.signatureText) }
     val emojiSuggestions = remember(revision) { typing.emojiSuggestions }
     val emojiSearch = remember(revision) { typing.emojiSearch }
@@ -455,7 +457,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             } else if (english == ModelStore.State.Ready) stringResource(R.string.fast_english_in_use) else null
                             if (line != null) { Rule(); Entry(line, action = { open(Page.Labs) }, titleLines = 3) }
                             Rule(); Entry(stringResource(R.string.dictate_with),
-                                value = stringResource(if (cohereNano) R.string.model_cohere else R.string.model_whisper),
+                                value = stringResource(if (!cohereNano) R.string.model_whisper else if (cohereWords) R.string.model_cohere_words else R.string.model_cohere),
                                 action = { open(Page.SpeechModel) })
                         }
                     }
@@ -934,31 +936,41 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                         }
                     }
                     Page.SpeechModel -> {
-                        val size = ModelStore.cohere.megabytes
+                        val size = cohereStore.megabytes
+                        // Stops a download under way and drops its partial file; a finished one stays.
+                        fun dropPartial(store: ModelStore) { if (store.installed(context) == null) store.delete(context) }
                         Card {
                             Entry(stringResource(R.string.model_whisper), stringResource(R.string.model_whisper_detail),
                                 if (cohereNano) "" else "✓", {
                                     speech.cohereNano = false
-                                    // Stops a download under way and drops its partial file; a finished one stays.
-                                    if (cohereModel != ModelStore.State.Ready) ModelStore.cohere.delete(context)
+                                    dropPartial(cohereStore)
                                 })
                             Rule()
-                            Entry(stringResource(R.string.model_cohere), stringResource(R.string.model_cohere_detail, size),
-                                if (cohereNano) "✓" else "", { speech.cohereNano = true }, noteLines = Int.MAX_VALUE)
+                            Entry(stringResource(R.string.model_cohere), stringResource(R.string.model_cohere_detail, ModelStore.cohere.megabytes),
+                                if (cohereNano && !cohereWords) "✓" else "", {
+                                    speech.cohereNano = true; speech.cohereWords = false
+                                    dropPartial(ModelStore.cohereWords)
+                                }, noteLines = Int.MAX_VALUE)
+                            Rule()
+                            Entry(stringResource(R.string.model_cohere_words), stringResource(R.string.model_cohere_words_detail, ModelStore.cohereWords.megabytes),
+                                if (cohereNano && cohereWords) "✓" else "", {
+                                    speech.cohereNano = true; speech.cohereWords = true
+                                    dropPartial(ModelStore.cohere)
+                                }, noteLines = Int.MAX_VALUE)
                         }
                         // Fetched only on a tap, Wi-Fi first like the other models; Whisper dictates until it is ready.
                         if (cohereNano || cohereModel == ModelStore.State.Ready) Card {
                             when (cohereModel) {
                                 ModelStore.State.Available -> Entry(stringResource(R.string.cohere_nano_download, size), value = "",
-                                    action = { ModelStore.cohere.download(context) })
+                                    action = { cohereStore.download(context) })
                                 ModelStore.State.WaitingForWifi -> Entry(stringResource(R.string.cohere_nano_waiting_wifi, size),
-                                    value = stringResource(R.string.model_use_mobile_data), action = { ModelStore.cohere.useMobileData(context) }, titleLines = 2)
+                                    value = stringResource(R.string.model_use_mobile_data), action = { cohereStore.useMobileData(context) }, titleLines = 2)
                                 is ModelStore.State.Loading -> Entry(stringResource(R.string.cohere_nano_loading, size, cohereModel.percent))
                                 is ModelStore.State.Retry -> Entry(stringResource(fastEnglishProblem(cohereModel.problem)),
-                                    value = stringResource(R.string.model_try_again), action = { ModelStore.cohere.download(context) })
+                                    value = stringResource(R.string.model_try_again), action = { cohereStore.download(context) })
                                 ModelStore.State.Ready -> Entry(stringResource(R.string.cohere_nano_ready, size),
                                     value = stringResource(R.string.fast_english_delete),
-                                    action = { ModelStore.cohere.delete(context); ModelStore.deleteOldCohere(context); speech.cohereNano = false })
+                                    action = { cohereStore.delete(context); if (!cohereWords) ModelStore.deleteOldCohere(context); speech.cohereNano = false })
                             }
                         }
                     }
