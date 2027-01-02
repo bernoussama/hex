@@ -48,6 +48,8 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
      * them all ([choices]: "Automatic · English, Español"). */
     private fun automatic(choices: Boolean = false): String {
         val among = prefs.automaticCandidates
+        if (prefs.anyLanguage) return s(R.string.keyboard_menu_automatic) +
+            if (choices) " · " + s(R.string.any_language) else ""
         if (among.size <= 1) return s(R.string.keyboard_menu_automatic) + " · " + among.first().label
         return s(R.string.keyboard_menu_automatic) + if (choices) " · " + among.joinToString(s(R.string.language_list_separator)) { it.label } else ""
     }
@@ -76,7 +78,7 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
                 row(s(R.string.keyboard_menu_feedback), s(R.string.keyboard_menu_arrow)) { show(Page.Feedback) }
                 // Cleanup repairs English, Spanish, German, Norwegian and Indonesian: another language says so rather
                 // than an On that would never run (SpokenCleanup.supports).
-                if ((prefs.language?.let { listOf(it) } ?: prefs.automaticCandidates).all { SpokenCleanup.supports(it.code) })
+                if (prefs.cleanAvailable)
                     row(s(R.string.keyboard_menu_clean), onOff(prefs.clean)) { prefs.clean = !prefs.clean; home() }
                 else row(s(R.string.keyboard_menu_clean), s(R.string.keyboard_menu_clean_unavailable)) {}
                 row(s(R.string.keyboard_menu_translate), onOff(prefs.translation)) {
@@ -103,7 +105,9 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
             // order is fixed and nothing is recorded.
             Page.Language -> {
                 val recent = ime.feedback.recentLanguagesFirst
-                val languages = if (recent) DictationLanguage.recentFirst(prefs.recentLanguages) else DictationLanguage.entries
+                val offered = prefs.modelLanguages + listOfNotNull(prefs.language)
+                val languages = (if (recent) DictationLanguage.recentFirst(prefs.recentLanguages) else DictationLanguage.entries)
+                    .filter { it in offered }
                 (listOf(null) + languages).forEach { value ->
                     row(value?.label ?: automatic(choices = true), if (prefs.language == value) chosen else "") {
                         prefs.language = value; ime.nextEnglish = null

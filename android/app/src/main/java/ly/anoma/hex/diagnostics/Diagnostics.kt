@@ -44,6 +44,7 @@ import ly.anoma.hex.speech.ModelStore
 import ly.anoma.hex.speech.RanOn
 import ly.anoma.hex.speech.SpeechPreferences
 import ly.anoma.hex.speech.engineFor
+import ly.anoma.hex.speech.loadEngineLibrary
 import ly.anoma.hex.speech.SpeechModel
 import ly.anoma.hex.speech.Whisper
 import ly.anoma.hex.speech.lastDictation
@@ -62,7 +63,8 @@ internal object Diagnostics {
 
     /** A way to run the clip: [threads] threads, [pool] of them kept ready with the model (0: new ones per graph) on
      * the cores [mask] names (0: any core), or with Faster English dictation's model ([english]). */
-    private class Mode(val label: String, val threads: Int, val pool: Int, val mask: Long = 0, val english: Boolean = false)
+    private class Mode(val label: String, val threads: Int, val pool: Int, val mask: Long = 0, val english: Boolean = false,
+                       val cohere: Boolean = false, val words: Boolean = false)
 
     /** Each way to keep the threads, named by what it does so reports from different builds read the same: ggml's
      * default of new threads for every graph, a kept pool on any core, the same pool on the fast cores (only where Hex
@@ -79,7 +81,9 @@ internal object Diagnostics {
             Mode(label(KEPT_FAST, dictation > 0), threads, threads, SpeechModel.poolMask).takeIf { SpeechModel.poolMask != 0L },
             Mode(KEPT_SIX, 6, 6, SpeechModel.poolMask).takeIf { fastCores(capacities) >= 6 },
             // Labs › Faster English dictation's model, once it is downloaded, whether or not its switch is on.
-            Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null })
+            Mode(FASTER_MODE, threads, 0, english = true).takeIf { ModelStore.english.installed(c) != null },
+            Mode(COHERE_MODE, threads, 0, cohere = true).takeIf { ModelStore.cohere.installed(c) != null },
+            Mode(COHERE_WORDS_MODE, threads, 0, cohere = true, words = true).takeIf { ModelStore.cohereWords.installed(c) != null })
     }
 
     sealed interface Speed {
@@ -184,12 +188,13 @@ internal object Diagnostics {
             val before = sched()
             val sampler = CoreSampler(THREAD, cores(), parseCpuList(before.allowed)).also { it.start() }
             // Negative jobs: no dictation's ✕ (MicCapture counts up from 1) can stop this decode.
-            val measured = if (mode.english) SpeechModel.measureEnglish(c, pcm, -(++jobs))
+            val measured = if (mode.cohere) SpeechModel.measureCohere(c, pcm, mode.words, -(++jobs))
+                else if (mode.english) SpeechModel.measureEnglish(c, pcm, -(++jobs))
                 else SpeechModel.measure(c, pcm, mode.threads, mode.pool, mode.mask, -(++jobs))
             val (cores, clocks) = sampler.stop()
             if (measured == null) { into.value = Speed.Failed; return }
             runs += Run(mode.label, number, measured.downloaded, measured.wallMs, measured.cpuMs, measured.timings, measured.text,
-                before, sched(), cores, clocks, if (mode.english) SpeechModel.threads else 0)
+                before, sched(), cores, clocks, if (mode.english || mode.cohere) SpeechModel.threads else 0)
         }
         into.value = Speed.Done(runs, pcm.size / 16_000.0)
     }
@@ -210,6 +215,7 @@ internal object Diagnostics {
             "Speech: ${SpeechModel.threads} threads, $library, downloaded model " +
                 (if (ModelStore.small.installed(c) != null) "installed" else "not installed") +
                 "; dictation threads: ${SpeechModel.threads} ${runCatching { poolWords(SpeechModel.dictationCores()) }.getOrDefault("not known")}",
+            "Engine library (Faster English and Cohere nano): " + runCatching { loadEngineLibrary() }.getOrDefault("didn't load"),
             fasterEnglishLine(SpeechPreferences(c).fastEnglish, ModelStore.english.installed(c) != null,
                 engineFor(SpeechPreferences(c).options(null))),
         ) + SpeechPreferences(c).let { s ->
@@ -442,6 +448,8 @@ internal fun cgroupSummary(text: String) = text.lines().map { it.trim() }.filter
 
 /** The speed test's mode with Faster English dictation's model. */
 internal const val FASTER_MODE = "faster English dictation"
+internal const val COHERE_MODE = "Cohere nano"
+internal const val COHERE_WORDS_MODE = "Cohere nano with your words"
 
 /** The speed test's rows, the same words in every build from 2412 on. */
 internal const val NEW_THREADS = "new threads every graph"
@@ -568,6 +576,11 @@ internal fun ranOn(ran: RanOn) = when (ran) {
     RanOn.LowMemory -> "standard dictation, as the phone was low on memory for faster English dictation"
     RanOn.LoadFailed -> "standard dictation, as faster English dictation's model didn't load"
     RanOn.FasterFailed -> "standard dictation, after faster English dictation failed (its try is in the decode's time)"
+    RanOn.Cohere -> "Cohere Transcribe 2 Nano dictation"
+    RanOn.CohereNoFile -> "standard dictation, as Cohere Transcribe 2 Nano's download is missing or failed its check"
+    RanOn.CohereLowMemory -> "standard dictation, as the phone was low on memory for Cohere Transcribe 2 Nano"
+    RanOn.CohereLoadFailed -> "standard dictation, as Cohere Transcribe 2 Nano's model didn't load"
+    RanOn.CohereFailed -> "standard dictation, after Cohere Transcribe 2 Nano failed (its try is in the decode's time)"
 }
 
 /** The last real dictation's durations (MicCapture's [DictationTimes]), or that there was none since Hex started. */
@@ -585,6 +598,7 @@ internal fun lastDictationLines(t: DictationTimes?): String = buildString {
     })
     append(String.format(Locale.ROOT, ", %.1f s recorded, %.1f s kept", t.recordedMs / 1000.0, t.keptMs / 1000.0))
     append("; ").append(ranOn(t.ran))
+    if (t.pieces > 0) append("; ${t.pieces} piece${if (t.pieces == 1) "" else "s"} transcribed at pauses while recording")
     val timings = t.timings?.takeIf { it.size >= 7 }
     if (timings != null) append("; ${threadWords(timings)}, encoder window ${if (timings[5] == 0L) "full" else "${timings[5]}"}")
     else if (t.threads > 0) append("; ${t.threads} threads")
@@ -656,8 +670,11 @@ internal fun report(facts: List<String>?, app: Diagnostics.Speed, keyboard: Diag
                 if (shared.isNotEmpty()) append("  same for every run: ").append(schedLine(shared)).append('\n')
                 speed.runs.forEach { append("  ").append(runLines(it, shared.keys)).append('\n') }
                 // Each model's text once: the faster model's punctuation needn't match today's.
-                val (standard, faster) = speed.runs.partition { it.mode != FASTER_MODE }
-                for ((label, runs) in listOf("text" to standard, "$FASTER_MODE text" to faster)) {
+                val cohere = speed.runs.filter { it.mode == COHERE_MODE }
+                val words = speed.runs.filter { it.mode == COHERE_WORDS_MODE }
+                val (standard, faster) = (speed.runs - (cohere + words).toSet()).partition { it.mode != FASTER_MODE }
+                for ((label, runs) in listOf("text" to standard, "$FASTER_MODE text" to faster, "$COHERE_MODE text" to cohere,
+                    "$COHERE_WORDS_MODE text" to words)) {
                     if (runs.isEmpty()) continue
                     append("  ").append(label).append(": ").append(runs.first().text)
                     append(if (runs.all { it.text == runs.first().text }) " (every run)\n" else " (runs differ)\n")

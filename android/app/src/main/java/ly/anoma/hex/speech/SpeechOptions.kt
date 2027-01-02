@@ -59,7 +59,9 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     // Indonesian is typed on the English keys, with no typing model of its own yet, as Polski is. Its name is the one
     // Android gives it in its own language.
     Indonesian("id", "Indonesia", null),
-    Greek("el", "Ελληνικά", Spoken.Greek);
+    Greek("el", "Ελληνικά", Spoken.Greek),
+    // Dictation needs no Arabic keys: the Arabic layout stays Labs › Keyboard › Arabic layout's.
+    Arabic("ar", "العربية", Spoken.Arabic);
 
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {
@@ -151,6 +153,11 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
                                    /** Labs › Automatic listens for the language's candidates, [spoken] first: empty unless
                                     * Automatic is chosen with the lab on. One candidate decodes as the lab off does. */
                                    val candidates: List<DictationLanguage> = emptyList(),
+                                   /** Cohere Transcribe 2 Nano is the chosen speech model: dictations in the languages it
+                                    * takes run on it, once it is downloaded. */
+                                   val cohereNano: Boolean = false,
+                                   /** That model runs with custom vocabulary ([CohereWords]). */
+                                   val cohereWords: Boolean = false,
                                    /** Labs › Dictation › Words in the field: terms read from the field as this dictation
                                     * started ([FieldWords]), hints for it alone and never forced spellings. */
                                    val fieldHints: List<String> = emptyList()) {
@@ -169,6 +176,14 @@ internal data class SpeechOptions(val style: Style, val spoken: DictationLanguag
     }
     /** These options with the terms Words in the field read; a translated dictation hints none of them. */
     fun withFieldHints(terms: List<String>) = if (translate) this else copy(fieldHints = terms)
+}
+
+/** Your languages ([mine]) when set, [fallback] first if it is one of them; else [any] the same way when set; else
+ * [otherwise]. */
+internal fun automaticCandidates(fallback: DictationLanguage, mine: List<DictationLanguage>, any: List<DictationLanguage>,
+                                 otherwise: () -> List<DictationLanguage>): List<DictationLanguage> {
+    val list = mine.ifEmpty { any }
+    return if (list.isEmpty()) otherwise() else list.sortedBy { it != fallback }
 }
 
 /** The recognizers' hints: the custom terms alone unless the lab is on and the dictation isn't translated,
@@ -208,23 +223,50 @@ internal class SpeechPreferences(private val context: Context) {
     val automaticLanguage: DictationLanguage
         get() = DictationLanguage.automatic(Spoken.matching(typing.getString("layout", null)), phoneLanguages())
     val spoken: DictationLanguage
-        get() = language ?: automaticLanguage
+        get() = language ?: automaticCandidates.first()
+    /** Settings › Dictation › Your languages: what Automatic picks among, empty for no limit. One list for every
+     * speech model; each uses the ones it takes and the others stay saved. */
+    var myLanguages: List<DictationLanguage>
+        get() = prefs.getString("myLanguages", null)?.split(',').orEmpty().mapNotNull { DictationLanguage.matching(it) }.distinct()
+        set(value) { prefs.edit().putString("myLanguages", value.joinToString(",") { it.code }).apply() }
+    /** The languages the chosen speech model takes. */
+    val modelLanguages: List<DictationLanguage>
+        get() = if (cohereNano) DictationLanguage.entries.filter { it in COHERE_LANGUAGES } else DictationLanguage.entries
+    private val mine get() = myLanguages.filter { it in modelLanguages }
+    /** Automatic with Cohere Nano and no list: any language it takes, while the keyboard's (or phone's) is one of them;
+     * another keeps Automatic as it is without it, on Whisper. */
+    val anyLanguage: Boolean
+        get() = cohereNano && mine.isEmpty() && automaticLanguage in COHERE_LANGUAGES
     /** What setup's Language row says: what Automatic dictates in and why, from the same languages. */
     val phoneLanguage: PhoneLanguage
-        get() = phoneLanguage(language, Spoken.matching(typing.getString("layout", null)), systemLocales(context))
-            .copy(listensAmong = candidates.takeIf { it.size > 1 } ?: emptyList())
+        get() {
+            val among = candidates.takeIf { it.size > 1 && !anyLanguage } ?: emptyList()
+            return if (language == null && mine.isNotEmpty()) PhoneLanguage(spoken, automatic = false, listensAmong = among)
+                else phoneLanguage(language, Spoken.matching(typing.getString("layout", null)), systemLocales(context))
+                    .copy(listensAmong = among)
+        }
     // Labs › Automatic listens for the language, on by default unless Faster English dictation is on.
     var listenForLanguage: Boolean
         get() = prefs.getBoolean("listenForLanguage", !fastEnglish)
         set(value) { prefs.edit().putBoolean("listenForLanguage", value).apply() }
-    /** What Automatic chooses among, whether or not it is the language chosen now: [automaticLanguage] alone with the
-     * lab off. */
+    /** What Automatic chooses among, whether or not it is the language chosen now, the one kept when unsure first. */
     val automaticCandidates: List<DictationLanguage>
-        get() = if (!listenForLanguage) listOf(automaticLanguage)
+        get() = automaticCandidates(automaticLanguage, mine, if (anyLanguage) modelLanguages else emptyList()) {
+            if (!listenForLanguage) listOf(automaticLanguage)
             else DictationLanguage.candidates(automaticLanguage, phoneLanguages(), DictationLanguage.matching(prefs.getString("picked", null)))
-    /** What a dictation chooses among now ([SpeechOptions.candidates]): empty unless Automatic is chosen with the lab on. */
+        }
+    /** What a dictation chooses among now ([SpeechOptions.candidates]): empty unless Automatic is chosen and Your
+     * languages, Cohere Nano or Labs › Automatic listens for the language give it several. */
     val candidates: List<DictationLanguage>
-        get() = if (language != null || !listenForLanguage) emptyList() else automaticCandidates
+        get() = if (language != null) emptyList() else automaticCandidates.takeIf { it.size > 1 } ?: emptyList()
+    /** Whether Clean up what I say can run. Automatic over Your languages or any language cleans each dictation in one it
+     * has rules for; otherwise every language it may write needs rules. */
+    val cleanAvailable: Boolean
+        get() {
+            val chosen = language?.let { listOf(it) } ?: automaticCandidates
+            return if (language == null && (anyLanguage || mine.isNotEmpty())) chosen.any { SpokenCleanup.supports(it.code) }
+                else chosen.all { SpokenCleanup.supports(it.code) }
+        }
     /** Whether Translate what I say applies: Spanish is the dictation language, or one Automatic chooses among. */
     val translatable get() = DictationLanguage.Spanish in candidates.ifEmpty { listOf(spoken) }
     // Clean up what I say: on by default, as on Desktop and iPhone; off where the language has no
@@ -271,6 +313,15 @@ internal class SpeechPreferences(private val context: Context) {
     var fastEnglishOffByHand: Boolean
         get() = prefs.getBoolean("fastEnglishOffByHand", false)
         set(value) { prefs.edit().putBoolean("fastEnglishOffByHand", value).apply() }
+    // Settings › Dictation › Dictate with: Cohere Transcribe 2 Nano instead of Whisper, off by default.
+    var cohereNano: Boolean
+        get() = prefs.getBoolean("cohereNano", false)
+        set(value) { prefs.edit().putBoolean("cohereNano", value).apply() }
+    // Dictate with › Cohere nano with your words: the same model on the engine that takes vocabulary. Means nothing
+    // while [cohereNano] is off.
+    var cohereWords: Boolean
+        get() = prefs.getBoolean("cohereWords", false)
+        set(value) { prefs.edit().putBoolean("cohereWords", value).apply() }
     // Labs › Pick the English model for this phone, off by default (ModelChoice).
     var pickModel: Boolean
         get() = prefs.getBoolean("pickModel", false)
@@ -312,6 +363,6 @@ internal class SpeechPreferences(private val context: Context) {
         val vocabulary = forcedSpellings(terms, learned, learnFixes, translated)
         return SpeechOptions(style, spoken, clean, translated, lowercase, endWithPeriod, formatLists, spokenPunctuation,
             vocabulary, fastEnglish, learned, learnFixes, recognitionHints(terms, learned, learnFixes, translated),
-            if (customVocabulary) wordReplacements else emptyList(), candidates)
+            if (customVocabulary) wordReplacements else emptyList(), candidates, cohereNano, cohereWords)
     }
 }

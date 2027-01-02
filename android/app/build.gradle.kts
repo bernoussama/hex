@@ -17,13 +17,21 @@ val modelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1"
 val modelSha256 = "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7"
 val prepareSpeechModel by tasks.registering {
     val modelUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/$modelRevision/ggml-tiny-q5_1.bin"
+    val expectedSha = modelSha256
     inputs.property("url", modelUrl)
-    inputs.property("sha256", modelSha256)
+    inputs.property("sha256", expectedSha)
     val destination = modelAssets.map { it.file("whisper-tiny.bin") }
+    val cachedModel = File(System.getProperty("user.home"), ".cache/hex/whisper-tiny-$expectedSha.bin")
     outputs.file(destination)
     doLast {
         val file = destination.get().asFile
         file.parentFile.mkdirs()
+        fun sha256(f: File): String =
+            MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+        if (cachedModel.isFile && sha256(cachedModel) == expectedSha) {
+            Files.copy(cachedModel.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            return@doLast
+        }
         val part = Files.createTempFile(file.parentFile.toPath(), "whisper", ".part")
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -35,10 +43,12 @@ val prepareSpeechModel by tasks.registering {
                     Files.newOutputStream(part).use { output -> input.copyTo(output) }
                 }
             }
-            check(digest.digest().joinToString("") { "%02x".format(it) } == modelSha256) {
+            check(digest.digest().joinToString("") { "%02x".format(it) } == expectedSha) {
                 "Whisper model checksum mismatch"
             }
             Files.move(part, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            cachedModel.parentFile.mkdirs()
+            Files.copy(file.toPath(), cachedModel.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(part)
         }
@@ -64,9 +74,10 @@ val upload = Properties().apply {
     if (uploadProperties.isFile) uploadProperties.inputStream().use(::load)
 }
 val requireUploadKey by tasks.registering {
+    val hasUploadKey = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !upload.getProperty(it).isNullOrBlank() } &&
+        uploadProperties.parentFile.resolve(upload.getProperty("storeFile")).isFile
     doLast {
-        check(listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !upload.getProperty(it).isNullOrBlank() } &&
-            uploadProperties.parentFile.resolve(upload.getProperty("storeFile")).isFile) {
+        check(hasUploadKey) {
             "Release packaging requires a local upload keystore and keystore.properties."
         }
     }
@@ -79,9 +90,10 @@ val previewKey = Properties().apply {
     if (previewProperties.isFile) previewProperties.inputStream().use(::load)
 }
 val requirePreviewKey by tasks.registering {
+    val hasPreviewKey = listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !previewKey.getProperty(it).isNullOrBlank() } &&
+        previewProperties.parentFile.resolve(previewKey.getProperty("storeFile")).isFile
     doLast {
-        check(listOf("storeFile", "storePassword", "keyAlias", "keyPassword").all { !previewKey.getProperty(it).isNullOrBlank() } &&
-            previewProperties.parentFile.resolve(previewKey.getProperty("storeFile")).isFile) {
+        check(hasPreviewKey) {
             "Hex Preview packaging requires the preview keystore and its keystore.properties."
         }
     }
@@ -96,13 +108,23 @@ val previewChannel = providers.gradleProperty("hexPreviewChannel").orNull
 val feedbackKey = providers.gradleProperty("hexFeedbackKey").orNull?.trim().orEmpty()
 check(feedbackKey.isEmpty() || Regex("bh_pub_[0-9a-f]{64}").matches(feedbackKey)) { "hexFeedbackKey must be a Bellhop report key (bh_pub_…)" }
 
+val customAppId = providers.gradleProperty("hexAppId").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val configuredNdkVersion = providers.gradleProperty("hexNdkVersion").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "27.2.12479018"
+val configuredCmakeVersion = providers.gradleProperty("hexCmakeVersion").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "3.22.1"
+val nativeCompilerLauncher = providers.gradleProperty("hexNativeCompilerLauncher").orNull?.trim()?.takeIf { it.isNotEmpty() }
+val prebuiltNativeDir = providers.gradleProperty("hexPrebuiltNativeDir").orNull?.trim()?.takeIf { it.isNotEmpty() }?.let(::file)
+val requiredNativeLibs = listOf("libhexspeech.so", "libhexenglish.so", "libhexenglish_v82.so", "libhexnano.so",
+    "libhexblood.so", "libhexears.so")
+val usePrebuiltNative = prebuiltNativeDir != null &&
+    requiredNativeLibs.all { prebuiltNativeDir.resolve("arm64-v8a/$it").isFile }
+
 android {
     namespace = "ly.anoma.hex"
     compileSdk = 36
-    ndkVersion = "27.2.12479018"
+    ndkVersion = configuredNdkVersion
 
     defaultConfig {
-        applicationId = "ly.anoma.hex"
+        applicationId = customAppId ?: "ly.anoma.hex"
         minSdk = 31
         targetSdk = 36
         versionCode = 7
@@ -111,14 +133,21 @@ android {
         // Labs › Diagnostics: Hex Preview and debug builds (below), never the Play release.
         buildConfigField("boolean", "DIAGNOSTICS", "false")
         ndk { abiFilters += "arm64-v8a" }
-        externalNativeBuild.cmake {
-            arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
-            targets += listOf("hexspeech", "hexenglish")
+        if (!usePrebuiltNative) {
+            externalNativeBuild.cmake {
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                if (nativeCompilerLauncher != null) {
+                    arguments += "-DANDROID_CCACHE=$nativeCompilerLauncher"
+                }
+                targets += listOf("hexspeech", "hexenglish", "hexenglish_v82", "hexnano", "hexblood")
+            }
         }
     }
-    externalNativeBuild.cmake {
-        path = file("src/main/cpp/CMakeLists.txt")
-        version = "3.22.1"
+    if (!usePrebuiltNative) {
+        externalNativeBuild.cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = configuredCmakeVersion
+        }
     }
     signingConfigs {
         create("upload") {
@@ -148,12 +177,17 @@ android {
         // (src/preview). Play builds get src/play's empty one: Google Play forbids an app updating itself.
         create("preview") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".preview"
+            if (customAppId == null) {
+                applicationIdSuffix = ".preview"
+            }
             signingConfig = signingConfigs.getByName("preview")
             matchingFallbacks += "release"
             resValue("string", "update_channel", previewChannel)
             buildConfigField("boolean", "DIAGNOSTICS", "true")
         }
+    }
+    if (usePrebuiltNative && prebuiltNativeDir != null) {
+        sourceSets["main"].jniLibs.srcDir(prebuiltNativeDir)
     }
     sourceSets["debug"].java.srcDir("src/play/java")
     sourceSets["release"].java.srcDir("src/play/java")
@@ -220,7 +254,7 @@ tasks.named("preBuild").configure { dependsOn(prepareSpeechModel, prepareDictati
 // nothing exported but JNI entry points.
 tasks.matching { it.name.matches(Regex("merge(Debug|Release|Preview)NativeLibs")) }.configureEach {
     val script = file("src/main/cpp/check-imports.cmake")
-    val cmake = android.sdkDirectory.resolve("cmake/3.22.1/bin/cmake")
+    val cmake = android.sdkDirectory.resolve("cmake/$configuredCmakeVersion/bin/cmake")
     val nm = android.ndkDirectory.resolve("toolchains/llvm/prebuilt").listFiles().orEmpty().map { it.resolve("bin/llvm-nm") }
     doLast {
         val tool = nm.first { it.canExecute() }

@@ -308,17 +308,17 @@ Java_ly_anoma_hex_speech_Whisper_library(JNIEnv *env, jobject) {
     }
 }
 
-// What the last decode chose with Labs › Automatic listens for the language: the candidate it wrote in (0, the keyboard's
-// language, 1 or 2; -1 when it had one language, so nothing was chosen), the choice's microseconds, then each candidate's
+// What the last decode chose among several languages: the candidate it wrote in (0, the first, or a later one; -1 when it had one language, so nothing was chosen), the choice's microseconds, then each candidate's
 // probability among them in millionths (-1 past the last). Written by decode and read by language, both under
 // SpeechModel's lock.
-static jlong chosen[5] = {-1, 0, -1, -1, -1};
+constexpr int kMaxLanguages = 32;
+static jlong chosen[2 + kMaxLanguages] = {-1};
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_ly_anoma_hex_speech_Whisper_language(JNIEnv *env, jobject) {
     try {
-        auto result = env->NewLongArray(5);
-        if (result) env->SetLongArrayRegion(result, 0, 5, chosen);
+        auto result = env->NewLongArray(2 + kMaxLanguages);
+        if (result) env->SetLongArrayRegion(result, 0, 2 + kMaxLanguages, chosen);
         return result;
     } catch (...) {
         return nullptr;
@@ -371,13 +371,13 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     // Dictation asks for at most 4; Labs › Diagnostics also tries 6.
     params.n_threads = std::clamp<int>(threads, 1, 8);
     // The dictation language, or the languages Labs › Automatic listens for the language chooses among, comma-separated,
-    // the keyboard's first (at most three of Hex's: "en,es,no").
+    // the one kept when unsure first ("en,es,no").
     const char *code = env->GetStringUTFChars(language, nullptr);
     if (!code) return nullptr;
     std::string codes(code);
     env->ReleaseStringUTFChars(language, code);
     std::vector<std::string> languages;
-    for (size_t at = 0; languages.size() < 3;) {
+    for (size_t at = 0; languages.size() < kMaxLanguages;) {
         const size_t comma = std::min(codes.find(',', at), codes.size());
         languages.push_back(codes.substr(at, comma - at));
         if (comma == codes.size()) break;
@@ -545,12 +545,13 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
                         count, params.n_threads, params.audio_ctx, params.max_tokens, why != 0 ? ", again without the prompt" : "");
 #endif
     {
-        float p[3] = {-1, -1, -1};
+        float p[kMaxLanguages];
+        std::fill(std::begin(p), std::end(p), -1.0f);
         int64_t us = 0;
-        const int which = languages.size() > 1 ? hex_whisper_state_language(state.get(), p, 3, &us) : -1;
+        const int which = languages.size() > 1 ? hex_whisper_state_language(state.get(), p, kMaxLanguages, &us) : -1;
         chosen[0] = which;
         chosen[1] = us;
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < kMaxLanguages; ++i)
             chosen[2 + i] = which >= 0 && i < static_cast<int>(languages.size()) ? std::lround(p[i] * 1e6) : -1;
     }
     if (status != 0) return nullptr;
