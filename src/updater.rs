@@ -48,7 +48,9 @@ pub(crate) use presentation::{UpdateOffer, offer, offer_hold};
 
 const APP: &str = "hex";
 const ARTIFACT: &str = "desktop";
-const ORIGIN: &str = "https://anoma.ly/release";
+/// This fork's GitHub releases: `hex/desktop` is the tag of the one that holds
+/// each channel's manifest, which the Linux mine build workflow replaces.
+const ORIGIN: &str = "https://github.com/bernoussama/hex/releases/download";
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Dev builds land on every push to dev, so the Dev channel checks often.
@@ -1794,7 +1796,7 @@ mod tests {
     fn the_manifest_url_names_app_artifact_and_channel() {
         assert_eq!(
             manifest_url("stable"),
-            "https://anoma.ly/release/hex/desktop/stable.json"
+            "https://github.com/bernoussama/hex/releases/download/hex/desktop/stable.json"
         );
     }
 }

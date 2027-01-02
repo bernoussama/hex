@@ -1,0 +1,519 @@
+diff --git i/lib/blood_stt_c/main.blood w/lib/blood_stt_c/main.blood
+new file mode 100644
+index 0000000..dab310e
+--- /dev/null
++++ w/lib/blood_stt_c/main.blood
+@@ -0,0 +1,64 @@
++//! Cohere Transcribe for programs in other languages, as a shared library: `bs_open`, `bs_hear`, `bs_close`.
++namespace blood_stt_c.main
++
++struct Ear { m: ears.cohere.Cohere, threads: u64 }
++
++fn load(path: str) -> ears.cohere.Cohere needs { ears.card.Cards, std.sys.Fs, std.tasks.Tasks } fails { ears.tensors.Wrong } {
++    let file = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { _ => fail ears.tensors.Wrong { why: "$path: cannot be read" } }
++    defer { file.close() catch { _ => {} } }
++    let b = file.view_of()
++    ears.cohere.Cohere.load(ears.gguf.Gguf.parse(b)?, b)?
++}
++
++/// Copies `s` into `out`, cut to what fits; gives its length.
++fn put(s: str, mut out: [u8]) -> u64 {
++    let n = std.num.min(s.len(), out.len())
++    for i in 0..n { out[i] = s.byte(i) }
++    n
++}
++
++/// The model in the file `path` (UTF-8), heard with by `threads` threads. 0 when it cannot be read: `why` starts with
++/// the reason, ended by a 0.
++@export("bs_open")
++pub fn open(path: [u8], threads: u32, mut why: [u8]) -> u64 {
++    let n = std.num.max(threads.to_u64(), 1)
++    let name = std.text.show(std.text.from_utf8_lossy(path))
++    let m = try { provide { std.tasks.PoolTasks, ears.par.Few(n), ears.card.Cards.No, std.sys.SystemFs } { load(name)? } } catch { e => {
++        let end = put(e.why, mut why)
++        if end < why.len() { why[end] = 0 }
++        return 0
++    } }
++    let _ = std.mem.trim_heap()
++    match std.hot.try_box_new_shared(Ear { m, threads: n }) {
++        .Ok(h) => h
++        .Err(_) => 0
++    }
++}
++
++/// What is said in `x` (16 kHz, 30 s at most). `languages`: the codes of those that may be spoken, with commas, the
++/// first for when it is none of them; empty for any. `terms`: names and words to listen for, one a line.
++/// Writes the code of the language, a line feed and the text to `out`; gives its length, or -1 for a wrong `ear`.
++@export("bs_hear")
++pub fn hear(ear: u64, x: [f32], languages: [u8], terms: [u8], mut out: [u8]) -> i64 {
++    let codes = parts(languages, ",")
++    let names = parts(terms, "\n")
++    let said = std.hot.try_with_box<Ear, str>(ear, { e => {
++        provide { std.tasks.PoolTasks, ears.par.Few(e.threads), ears.card.Cards.No } {
++            let h = e.m.hear_among(x, codes, names)
++            "${h.language}\n${h.text}"
++        }
++    } })
++    if said is .Some(s) { put(s, mut out).to_i64() } else { -1 }
++}
++
++fn parts(b: [u8], by: str) -> Vec<str> {
++    let out: Vec<str> = []
++    for p in std.text.show(std.text.from_utf8_lossy(b)).split(by) { if !p.trim().is_empty() { out.push(p.trim().clone()) } }
++    out
++}
++
++/// Gives back all that the model holds.
++@export("bs_close")
++pub fn close(ear: u64) { let _ = std.hot.try_box_drop<Ear>(ear) }
++
++pub fn main() {}
+diff --git i/lib/package.blood w/lib/package.blood
+new file mode 100644
+index 0000000..0a6dd01
+--- /dev/null
++++ w/lib/package.blood
+@@ -0,0 +1,8 @@
++Package {
++    name: "blood_stt_c"
++    version: "0.1.2"
++    entry: "blood_stt_c.main"
++    caps: [.Clock, .Fs, .Scheduler]
++    deps: [Dep { name: "ears", source: .Path { path: "../pkg/ears" }, caps: [.Clock, .Fs, .Scheduler] }]
++    ffi: Ffi { symbols: ["bs_*"] }
++}
+diff --git i/pkg/ears/ears/bias.blood w/pkg/ears/ears/bias.blood
+index 6eac1f1..92b83d9 100644
+--- i/pkg/ears/ears/bias.blood
++++ w/pkg/ears/ears/bias.blood
+@@ -18,6 +18,8 @@ pub const DEFAULT_CONT_BOOST: f32 = 3.5
+ struct Next { id: u64, len: u64 }
+ 
+ struct Phrase {
++    /// Which of the phrases given it is.
++    of: u64,
+     /// By how many bytes are written already: what may follow. Empty where no piece ends.
+     next: Vec<Vec<Next>>,
+ }
+@@ -66,14 +68,15 @@ pub fn Bias.new(pieces: [str], phrases: [str]) -> Bias {
+ /// Builds a `Bias` matcher with custom initial and continuation logit boosts.
+ pub fn Bias.with_weights(pieces: [str], phrases: [str], init_boost: f32, cont_boost: f32) -> Bias {
+     let texts: Vec<str> = []
++    let of: Vec<u64> = []
+     // the pieces are looked at once for all the phrases, by their first bytes and lengths
+-    for p in phrases {
+-        let t = spelled(p)
++    for i in 0..phrases.len() {
++        let t = spelled(phrases[i])
+         // a lone letter would favour too much
+         if t.len() < 5 { continue }
+         let known = false
+         for o in texts { if o == t { known = true } }
+-        if !known { texts.push(t) }
++        if !known { texts.push(t); of.push(i) }
+     }
+     let out: Vec<Phrase> = []
+     if texts.len() == 0 { return Bias { phrases: out, init_boost, cont_boost } }
+@@ -88,7 +91,8 @@ pub fn Bias.with_weights(pieces: [str], phrases: [str], init_boost: f32, cont_bo
+         same.push(i)
+         ids.insert(low, same)
+     }
+-    for t in texts {
++    for at in 0..texts.len() {
++        let t = texts[at].clone()
+         let n = t.len()
+         let next = Vec.with_capacity<Vec<Next>>(n)
+         // only where a piece can end after others from the start
+@@ -108,7 +112,7 @@ pub fn Bias.with_weights(pieces: [str], phrases: [str], init_boost: f32, cont_bo
+             next.push(here)
+         }
+         // what the pieces cannot write to the end is left out
+-        if reached[n] { out.push(Phrase { next }) }
++        if reached[n] { out.push(Phrase { of: of[at], next }) }
+     }
+     Bias { phrases: out, init_boost, cont_boost }
+ }
+diff --git i/pkg/ears/ears/cohere.blood w/pkg/ears/ears/cohere.blood
+index 3fa3a8f..656c1d9 100644
+--- i/pkg/ears/ears/cohere.blood
++++ w/pkg/ears/ears/cohere.blood
+@@ -130,30 +130,183 @@ pub fn Cohere.hear_biased(m: Cohere, x: [f32], language: str, hotwords: [str]) -
+         let all = m.hear_all(x, mut line, [], language, hotwords)
+         return if all.len() > 0 { all[0].clone() } else { "" }
+     }
+-    let bias = ears.bias.Bias.new(m.names, hotwords)
+-    let st = bias.state()
++    m.hear_among(x, if language.is_empty() { Vec.new() } else { [language.clone()].to_vec() }, hotwords).text
++}
++
++/// What was said, and the code of its language.
++pub struct Heard { pub text: str, pub language: str }
++
++/// The same on the processor. `languages`: those that may be spoken, the first for when none of them seems to be; one
++/// alone is not questioned, and none leaves it to the model.
++pub fn Cohere.hear_among(m: Cohere, x: [f32], languages: [str], hotwords: [str]) -> Heard needs { std.tasks.Tasks, ears.card.Cards } {
++    if x.len() < 1280 { return Heard { text: "", language: "" } }
+     let (rows, t) = m.ear.hear(x)
+     m.pen[0].heard.run(mut rows)
+     let rows = m.pen[0].bridge.apply(rows, t)
+     let desk: Vec<Seen> = []
+     for s in m.pen[0].blocks { desk.push(s.cross.sound(rows, t, m.pen[0].heads)) }
+     let y: Vec<f32> = []
+-    let at: u64 = 0
+-    for id in m.told(language) {
+-        y = m.pen[0].step(id, at, mut desk)
+-        at += 1
+-    }
+-    let said: Vec<u64> = []
+-    while said.len() < MOST && !ears.writer.looping(said) {
++    let fed = m.before.clone()
++    for at in 0..fed.len() { y = m.pen[0].step(fed[at], at, mut desk) }
++    let language = if languages.len() == 1 { languages[0].clone() } else { m.spoken(m.pen[0].pieces.apply_one(y), languages) }
++    // with nothing asked of it, the model goes on without being told what it heard
++    fed = m.told(if languages.is_empty() { "" } else { language })
++    let told = fed.len()
++    y = m.pen[0].step(fed[told - 1], told - 1, mut desk)
++    let sure: Vec<f32> = []
++    while fed.len() - told < MOST && !ears.writer.looping(fed[told..]) {
+         let logits = m.pen[0].pieces.apply_one(y)
+-        let id = if bias.is_empty() { ears.fast.best_of(logits) } else { bias.pick(st, logits, .Some(m.end)) }
++        let id = ears.fast.best_of(logits)
++        if hotwords.len() > 0 { sure.push(likely(logits, id)) }
+         if id == m.end { break }
+-        if !bias.is_empty() { bias.advance(mut st, id) }
+-        said.push(id)
+-        y = m.pen[0].step(id, at, mut desk)
+-        at += 1
++        y = m.pen[0].step(id, fed.len(), mut desk)
++        fed.push(id)
+     }
+-    m.spell(ears.writer.unlooped(said))
++    let said = ears.writer.unlooped(fed[told..])
++    // a voice that went round in circles says nothing of its words
++    if hotwords.len() == 0 || said.len() + told != fed.len() { return Heard { text: m.spell(said), language } }
++    Heard { text: m.termed(mut desk, fed, told, sure, hotwords), language }
++}
++
++/// The languages it writes.
++const TONGUES: [str; 14] = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
++/// With less than this on the languages that may be spoken, it is not one of them that was heard.
++const ENOUGH: f64 = 0.9
++
++/// The one of `languages` (any, when there are none) that was spoken, from what the model expects where it is told it.
++fn Cohere.spoken(m: Cohere, logits: [f32], languages: [str]) -> str {
++    let most = logits[ears.fast.best_of(logits)]
++    let (all, may): (f64, f64) = (0.0, 0.0)
++    let best: Option<(f32, str)> = .None
++    for code in TONGUES {
++        let .Some(id) = m.find("<|$code|>") else { continue }
++        let part = (logits[id] - most).to_f64().exp()
++        all += part
++        let asked = languages.is_empty()
++        for l in languages { if l == code { asked = true } }
++        if !asked { continue }
++        may += part
++        let better = if best is .Some(b) { logits[id] > b.0 } else { true }
++        if better { best = .Some((logits[id], code.clone())) }
++    }
++    if !languages.is_empty() && may < ENOUGH * all { return languages[0].clone() }
++    if best is .Some(b) { b.1.clone() } else { "" }
++}
++
++/// The logarithm of how likely piece `id` is.
++fn likely(logits: [f32], id: u64) -> f32 {
++    let most = logits[ears.fast.best_of(logits)]
++    let sum: f64 = 0.0
++    for v in logits { sum += (v - most).to_f64().exp() }
++    logits[id] - most - sum.ln().to_f32()
++}
++
++/// A word that was written, without its marks: pieces `from..to`.
++struct Written { text: str, from: u64, to: u64 }
++
++fn Cohere.written(m: Cohere, said: [u64]) -> Vec<Written> {
++    let out: Vec<Written> = []
++    let open = false
++    for i in 0..said.len() {
++        let name = m.names[said[i]].replace("▁", " ")
++        let text = name.trim()
++        if ears.terms.letters(text).is_empty() || name.starts_with("<") { open = false; continue }
++        if open && !name.starts_with(" ") {
++            let last = out.len() - 1
++            out[last].text.push(text)
++            out[last].to = i + 1
++        } else { out.push(Written { text: text.clone(), from: i, to: i + 1 }) }
++        open = true
++    }
++    out
++}
++
++/// What was written (`fed[told..]`), with the terms that the sound holds as well; `sure`: how likely each piece was.
++fn Cohere.termed(m: Cohere, mut desk: Vec<Seen>, fed: [u64], told: u64, sure: [f32], terms: [str]) -> str needs { std.tasks.Tasks } {
++    let said = fed[told..]
++    let words = m.written(said)
++    let texts: Vec<str> = []
++    for w in words { texts.push(w.text.clone()) }
++    let bias = ears.bias.Bias.new(m.names, terms)
++    // the term to write from each piece on, and the piece after it.
++    let put: Vec<Option<(u64, u64)>> = Vec.filled(said.len(), .None)
++    let taken = Vec.filled<bool>(said.len(), false)
++    // what was written is kept whole: each place starts again from it
++    let kept: Vec<(Vec<f32>, Vec<f32>)> = []
++    for s in desk { kept.push((s.k.clone(), s.v.clone())) }
++    let looked: u64 = 0
++    let good: Vec<(f32, u64, u64, u64)> = []
++    for p in ears.terms.places(texts, terms) {
++        let (a, b) = (words[p.from].from, words[p.to - 1].to)
++        if p.same { good.push((1000.0, p.term, a, b)); continue }
++        if looked == ears.terms.PLACES { continue }
++        looked += 1
++        let to = std.num.min(b + ears.terms.AFTER, sure.len())
++        let was: f32 = 0.0
++        for i in a..to { was += sure[i] }
++        let after = said[b..std.num.min(to, said.len())].to_vec()
++        if after.len() < to - b { after.push(m.end) }
++        for f in bias.phrases {
++            if f.of != p.term { continue }
++            let more = m.instead(mut desk, kept, fed, told + a, f.next, after) - was
++            if more > -ears.terms.MARGIN { good.push((more, p.term, a, b)) }
++        }
++    }
++    // the surest first, and no piece twice
++    good.sort_by({ (x: (f32, u64, u64, u64), y: (f32, u64, u64, u64)) -> std.Ordering => if x.0 > y.0 { .Less } else if x.0 < y.0 { .Greater } else { .Equal } })
++    for g in good {
++        let free = true
++        for i in g.2..g.3 { if taken[i] { free = false } }
++        if !free { continue }
++        for i in g.2..g.3 { taken[i] = true }
++        put[g.2] = .Some((g.1, g.3))
++    }
++    let out = ""
++    let from: u64 = 0
++    let i: u64 = 0
++    while i < said.len() {
++        if put[i] is .Some((t, to)) {
++            out.push(m.spelled(said[from..i]))
++            out.push(" ")
++            out.push(terms[t])
++            from = to
++            i = to
++        } else { i += 1 }
++    }
++    out.push(m.spelled(said[from..]))
++    out.trim().clone()
++}
++
++/// How likely the phrase `next` is from the `at`th piece on, with `after` behind it.
++fn Cohere.instead(m: Cohere, mut desk: Vec<Seen>, kept: [(Vec<f32>, Vec<f32>)], fed: [u64], at: u64, next: [Vec<ears.bias.Next>], after: [u64]) -> f32 needs { std.tasks.Tasks } {
++    for l in 0..desk.len() {
++        let own = m.pen[0].blocks[l].own
++        let row = own.few * (own.q.n() / m.pen[0].heads)
++        desk[l].k = kept[l].0[..(at - 1) * row].to_vec()
++        desk[l].v = kept[l].1[..(at - 1) * row].to_vec()
++    }
++    let sum: f32 = 0.0
++    let now = at
++    let y = m.pen[0].step(fed[at - 1], at - 1, mut desk)
++    let done: u64 = 0
++    while done < next.len() {
++        let logits = m.pen[0].pieces.apply_one(y)
++        let best: Option<ears.bias.Next> = .None
++        for n in next[done] {
++            let better = if best is .Some(b) { logits[n.id] > logits[b.id] } else { true }
++            if better { best = .Some(n) }
++        }
++        let .Some(b) = best else { return -1000.0 }
++        sum += likely(logits, b.id)
++        y = m.pen[0].step(b.id, now, mut desk)
++        now += 1
++        done += b.len
++    }
++    for i in 0..after.len() {
++        sum += likely(m.pen[0].pieces.apply_one(y), after[i])
++        if i + 1 < after.len() { y = m.pen[0].step(after[i], now, mut desk); now += 1 }
++    }
++    sum
+ }
+ 
+ /// What it is told before it writes.
+@@ -178,8 +331,11 @@ pub fn Cohere.hear_all(m: Cohere, x: [f32], mut line: ears.line.Line, vad: [ears
+     out
+ }
+ 
+-/// The text of these pieces; what has no piece is written byte after byte, as `<0xE2>`.
+-fn Cohere.spell(m: Cohere, said: [u64]) -> str {
++/// The text of these pieces.
++fn Cohere.spell(m: Cohere, said: [u64]) -> str { m.spelled(said).trim().clone() }
++
++/// The same with the spaces around it; what has no piece is written byte after byte, as `<0xE2>`.
++fn Cohere.spelled(m: Cohere, said: [u64]) -> str {
+     let out: Vec<u8> = []
+     for id in said {
+         let s = m.names[id]
+@@ -188,7 +344,7 @@ fn Cohere.spell(m: Cohere, said: [u64]) -> str {
+             out.push(half(s.byte(3)) * 16 + half(s.byte(4)))
+         } else { out.append_move(std.bytes.of_str(s.replace("▁", " "))) }
+     }
+-    std.text.show(std.text.from_utf8_lossy(out).trim())
++    std.text.show(std.text.from_utf8_lossy(out))
+ }
+ 
+ fn half(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else if c >= 'A' { c - 'A' + 10 } else { c - '0' } }
+diff --git i/pkg/ears/ears/terms.blood w/pkg/ears/ears/terms.blood
+new file mode 100644
+index 0000000..8d21d3d
+--- /dev/null
++++ w/pkg/ears/ears/terms.blood
+@@ -0,0 +1,114 @@
++//! Words the person uses (names, terms), put where the model heard something that sounds like them.
++//!
++//! The model first writes as it always does. Where what it wrote sounds like a term, it is asked how likely that
++//! term is in the same sound, and the term is kept when it is likely enough. So a term nobody said changes nothing:
++//! favouring its pieces while writing (`ears.bias`) cannot tell, as it never sees what it gave up.
++namespace ears.terms
++
++/// By how much (natural logarithm) a term may be less likely than what was written, and still be kept.
++pub const MARGIN: f32 = 9.0
++/// Further from a term than this, the sound is not even looked at: the part of its letters that differ.
++const FAR: f32 = 0.45
++/// Places looked at in one hearing: each costs a few steps of the model.
++pub const PLACES: u64 = 16
++/// Pieces after a term that must still follow well.
++pub const AFTER: u64 = 3
++
++/// Words `from..to` of what was written, and the term that they sound like. `same`: already its letters.
++@derive(Copy)
++pub struct Place { pub term: u64, pub from: u64, pub to: u64, pub far: f32, pub same: bool }
++
++fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c >= 0x80 }
++
++fn digit(c: u8) -> str {
++    let names = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
++    names[(c - '0').to_u64()].clone()
++}
++
++/// Its letters and digits alone, small.
++pub fn letters(s: str) -> str {
++    let out = std.bytes.Bytes.with_capacity(s.len())
++    for i in 0..s.len() {
++        let c = s.byte(i)
++        if c >= 'A' && c <= 'Z' { c += 32 }
++        if is_letter(c) { out.push_byte(c) }
++    }
++    out.to_str() catch { _ => "" }
++}
++
++/// Roughly how it sounds: digits are read out, letters that sound alike are one, and none is doubled.
++pub fn sound(s: str) -> str {
++    let said = std.bytes.Bytes.with_capacity(s.len() + 8)
++    let low = letters(s)
++    for i in 0..low.len() {
++        let c = low.byte(i)
++        if c >= '0' && c <= '9' { said.push_str(digit(c)) } else { said.push_byte(c) }
++    }
++    let b = said.view_of()
++    let out = std.bytes.Bytes.with_capacity(b.len())
++    let was: u8 = 0
++    let i: u64 = 0
++    while i < b.len() {
++        let c = b[i]
++        let then = if i + 1 < b.len() { b[i + 1] } else { 0 }
++        i += 1
++        if c == 'p' && then == 'h' { c = 'f'; i += 1 } else if c == 'c' && then == 'h' { c = 'k'; i += 1 } else if c == 'c' || c == 'q' { c = 'k' } else if c == 'z' { c = 's' } else if c == 'y' { c = 'i' }
++        if c != was { out.push_byte(c) }
++        was = c
++    }
++    out.to_str() catch { _ => low }
++}
++
++/// The part of their letters in which they differ: 0 for the same, 1 for nothing in common.
++pub fn apart(a: str, b: str) -> f32 {
++    let (n, m) = (a.len(), b.len())
++    if n == 0 || m == 0 { return 1.0 }
++    let row = Vec.with_capacity<u64>(m + 1)
++    for j in 0..m + 1 { row.push(j) }
++    for i in 0..n {
++        let corner = row[0]
++        row[0] = i + 1
++        for j in 0..m {
++            let change = corner + if a.byte(i) == b.byte(j) { 0 } else { 1 }
++            corner = row[j + 1]
++            row[j + 1] = std.num.min(change, std.num.min(row[j], row[j + 1]) + 1)
++        }
++    }
++    row[m].to_f32() / std.num.max(n, m).to_f32()
++}
++
++fn words_in(s: str) -> u64 {
++    let n: u64 = 0
++    for w in s.split(" ") { if !w.is_empty() { n += 1 } }
++    n
++}
++
++/// Where `words` sound like one of `terms`, the closest first. One that is there as it is listed is left alone.
++pub fn places(words: [str], terms: [str]) -> Vec<Place> {
++    let out: Vec<Place> = []
++    for t in 0..terms.len() {
++        let plain = letters(terms[t])
++        // a letter or two sound like too much
++        if plain.len() < 2 { continue }
++        let like = sound(terms[t])
++        let most = words_in(terms[t]) + 2
++        for from in 0..words.len() {
++            let best: Option<Place> = .None
++            let all = ""
++            for to in from + 1..std.num.min(words.len(), from + most) + 1 {
++                if !all.is_empty() { all.push(" ") }
++                all.push(words[to - 1])
++                // the term is there already: no wider place may take the words around it
++                if all == terms[t] || all.ends_with(" ${terms[t]}") { best = .None; break }
++                let same = letters(all) == plain
++                let far = if same { 0.0 } else { apart(sound(all), like) }
++                if far > FAR || (!same && plain.len() < 4) { continue }
++                let better = if best is .Some(b) { far < b.far } else { true }
++                if better { best = .Some(Place { term: t, from, to, far, same }) }
++            }
++            if best is .Some(b) { out.push(b) }
++        }
++    }
++    out.sort_by({ (a: Place, b: Place) -> std.Ordering => if a.far < b.far { .Less } else if a.far > b.far { .Greater } else { .Equal } })
++    out
++}
+diff --git i/pkg/ears/ears/terms_test.blood w/pkg/ears/ears/terms_test.blood
+new file mode 100644
+index 0000000..45828ed
+--- /dev/null
++++ w/pkg/ears/ears/terms_test.blood
+@@ -0,0 +1,23 @@
++//! Where a term may have been said, from the words alone.
++namespace ears.terms_test
++
++test "a term is looked for where the words sound like it" {
++    let found = ears.terms.places(["on", "Amarchy", "and", "G", "three", "code"], ["Omarchy", "T3 Code"])
++    let (a, b) = (false, false)
++    for p in found {
++        if p.term == 0 && p.from == 1 && p.to == 2 { a = true }
++        if p.term == 1 && p.from == 3 && p.to == 6 { b = true }
++        assert !p.same
++    }
++    assert a && b
++}
++
++test "the letters of a term need no second hearing, and the term itself no change" {
++    let found = ears.terms.places(["Open", "Code"], ["OpenCode"])
++    assert found[0].same && found[0].from == 0 && found[0].to == 2
++    assert ears.terms.places(["use", "OpenCode"], ["OpenCode"]).is_empty()
++}
++
++test "ordinary words are far from a term" {
++    assert ears.terms.places(["three", "oranges", "and", "some", "bread"], ["Omarchy", "Hyprland", "Redis"]).is_empty()
++}
+diff --git i/workspace.blood w/workspace.blood
+index 3705c1f..6074c3b 100644
+--- i/workspace.blood
++++ w/workspace.blood
+@@ -1,3 +1,3 @@
+ Workspace {
+-    members: ["pkg/ears", "pkg/ears_metal", "cli"]
++    members: ["pkg/ears", "pkg/ears_metal", "cli", "lib"]
+ }

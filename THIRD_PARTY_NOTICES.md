@@ -427,6 +427,8 @@ License: https://www.mozilla.org/en-US/MPL/2.0/
   Silero VAD runtime code (MIT), and miniz (MIT); its `THIRD-PARTY-LICENSES.md`
   is the authority for those terms. The Silero VAD weights Hex downloads are a
   separate GGUF, covered above.
+- `blood-stt` (Apache-2.0), changed as `resources/blood/blood-stt.patch` shows and
+  embedded in the Linux x86-64 build: https://github.com/forktheseguys/blood-stt.
 - `libwebp` 1.3.1 (BSD-3-Clause), statically linked through `libwebp-sys` 0.9.6
   and the `webp` crate for WebP screenshots:
 

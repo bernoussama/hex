@@ -559,6 +559,8 @@ impl LocalTranscriber {
         );
         let mut session = OfflineGgufSession::new(model)?;
         session.limit_auto_languages(&definition, &selection.language);
+        #[cfg(target_os = "linux")]
+        session.use_blood(&path);
         let mut transcriber = Self {
             session,
             selection: selection.clone(),

@@ -114,7 +114,7 @@ impl Capabilities {
         app_model_switching: false,
         typed_text: true,
         screen_vocabulary: false,
-        learn_from_corrections: false,
+        learn_from_corrections: true,
         meeting_speaker_names: false,
         meeting_import: false,
         airpods_direct_capture: true,

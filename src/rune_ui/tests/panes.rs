@@ -77,7 +77,7 @@ fn settings_rows_follow_each_os() {
     assert!(!present(&linux, "meetings-enabled"));
 
     assert!(!present(&linux, "screen-vocabulary"));
-    assert!(!present(&linux, "learn-from-corrections"));
+    assert!(present(&linux, "learn-from-corrections"));
 
     let mut mac = runtime("mac-settings", true, TALL_SIZE);
     open_advanced(&mut mac, Pane::General);

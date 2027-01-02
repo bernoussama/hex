@@ -2849,6 +2849,9 @@ mod tests {
             ])
         );
         assert_eq!(json["vocabulary_boost"], "normal");
+        // An empty list someone wrote by hand never comes back over the terms.
+        fs::write(&dir.path, r#"{"vocabulary": []}"#).unwrap();
+        filled.write_to(&dir.path).unwrap();
         let reloaded = AppSettings::load_from(&dir.path).unwrap();
         assert_eq!(reloaded.vocabulary, filled.vocabulary);
     }

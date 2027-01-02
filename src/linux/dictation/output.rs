@@ -239,6 +239,13 @@ pub(super) fn process_job(
             Err(error) => PrintedTranscript::Failed(error.clone()),
         });
     }
+    // A salvaged capture is only copied. A printed one is pasted by whoever
+    // asked for it, such as Omarchy.
+    if let Ok(text) = &result
+        && !salvaged
+    {
+        crate::linux::correction_watch::watch(text);
+    }
     tracing::info!(
         audio_ms,
         elapsed_ms = started.elapsed().as_millis(),

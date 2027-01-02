@@ -6,7 +6,7 @@
 //! This module owns when the watch reads, when it stops, and how what it
 //! learns reaches Vocabulary. It never logs a field's text or a learned
 //! term: its one event says how many terms were learned. Nothing leaves the
-//! Mac.
+//! computer. Linux follows its fields in `crate::linux::correction_watch`.
 
 use crate::dictation::vocabulary::{self, VocabularyEntry};
 
@@ -24,7 +24,7 @@ const WATCH: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// Why a tick ended the watch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Stop {
+pub(crate) enum Stop {
     /// Labs › Learn from corrections turned off: learn nothing.
     Off,
     /// A newer paste started, so only text read before it is compared.
@@ -48,7 +48,7 @@ impl Stop {
 /// Why a tick ends the watch before its field is read, checked in this
 /// order: the lab (off learns nothing, so it wins every later reason), a
 /// newer paste, then the deadline.
-fn ending(current: bool, gate: bool, expired: bool) -> Option<Stop> {
+pub(crate) fn ending(current: bool, gate: bool, expired: bool) -> Option<Stop> {
     if !gate {
         return Some(Stop::Off);
     }
@@ -62,7 +62,7 @@ fn ending(current: bool, gate: bool, expired: bool) -> Option<Stop> {
 /// during the read discards it: the field may already hold that paste's text,
 /// so a superseded watch learns only from readings taken before the newer
 /// paste. `None` or a blank field ends the watch.
-fn reading(current: bool, text: Option<String>) -> Result<String, Stop> {
+pub(crate) fn reading(current: bool, text: Option<String>) -> Result<String, Stop> {
     if !current {
         return Err(Stop::Superseded);
     }
@@ -301,8 +301,8 @@ fn tick(
 /// still on, updating the bounded confusion-pair store and saving any new
 /// terms or `>= 2`-hit `sounds_like` promotions. Returns how many vocabulary
 /// updates were saved.
-#[cfg(target_os = "macos")]
-fn finish(stop: Stop, baseline: &str, inserted: &str, latest: &str) -> usize {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn finish(stop: Stop, baseline: &str, inserted: &str, latest: &str) -> usize {
     if !stop.learns() || !crate::app_settings::learn_from_corrections() {
         return 0;
     }
@@ -336,7 +336,7 @@ fn finish(stop: Stop, baseline: &str, inserted: &str, latest: &str) -> usize {
 
 /// Saves `terms` and `>= 2`-hit `promoted` `sounds_like` spellings in one
 /// `AppSettings` update, which also applies the updated list to this process.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn save(
     terms: &[String],
     promoted: &[crate::dictation::correction_terms::ConfusionCandidate],
@@ -358,6 +358,7 @@ fn save(
         tracing::warn!(%error, "could not save the learned vocabulary");
         return 0;
     }
+    #[cfg(target_os = "macos")]
     if let Some(runtime) = crate::macos_rune::runtime() {
         let _ = runtime.send(crate::macos_rune::Request::ReloadSettings);
     }
