@@ -311,7 +311,7 @@ impl OfflineGgufSession {
         }
         let blood = self.blood.as_ref()?;
         let terms = crate::dictation::vocabulary::transcription_bias()
-            .map(|(terms, _)| terms)
+            .map(|(terms, bias)| crate::transcription::blood::lines(terms, &bias.sounds_like))
             .unwrap_or_default();
         match blood.hear(samples, options, &terms) {
             Ok(transcript) => Some(transcript),

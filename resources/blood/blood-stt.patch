@@ -1,9 +1,9 @@
 diff --git i/lib/blood_stt_c/main.blood w/lib/blood_stt_c/main.blood
 new file mode 100644
-index 0000000..dab310e
+index 0000000..bed4e31
 --- /dev/null
 +++ w/lib/blood_stt_c/main.blood
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,65 @@
 +//! Cohere Transcribe for programs in other languages, as a shared library: `bs_open`, `bs_hear`, `bs_close`.
 +namespace blood_stt_c.main
 +
@@ -42,7 +42,8 @@ index 0000000..dab310e
 +}
 +
 +/// What is said in `x` (16 kHz, 30 s at most). `languages`: the codes of those that may be spoken, with commas, the
-+/// first for when it is none of them; empty for any. `terms`: names and words to listen for, one a line.
++/// first for when it is none of them; empty for any. `terms`: names and words to listen for, one a line, each with what
++/// it may sound like after it, a tab before each.
 +/// Writes the code of the language, a line feed and the text to `out`; gives its length, or -1 for a wrong `ear`.
 +@export("bs_hear")
 +pub fn hear(ear: u64, x: [f32], languages: [u8], terms: [u8], mut out: [u8]) -> i64 {
@@ -134,10 +135,10 @@ index 6eac1f1..92b83d9 100644
      Bias { phrases: out, init_boost, cont_boost }
  }
 diff --git i/pkg/ears/ears/cohere.blood w/pkg/ears/ears/cohere.blood
-index 3fa3a8f..f527c9d 100644
+index 3fa3a8f..70856b2 100644
 --- i/pkg/ears/ears/cohere.blood
 +++ w/pkg/ears/ears/cohere.blood
-@@ -130,30 +130,190 @@ pub fn Cohere.hear_biased(m: Cohere, x: [f32], language: str, hotwords: [str]) -
+@@ -130,30 +130,197 @@ pub fn Cohere.hear_biased(m: Cohere, x: [f32], language: str, hotwords: [str]) -
          let all = m.hear_all(x, mut line, [], language, hotwords)
          return if all.len() > 0 { all[0].clone() } else { "" }
      }
@@ -250,12 +251,13 @@ index 3fa3a8f..f527c9d 100644
 +
 +/// What was written (`fed[told..]`), with the terms that the sound holds as well; `heard`: the
 +/// logits that each piece was chosen from, the end included.
-+fn Cohere.termed(m: Cohere, mut desk: Vec<Seen>, fed: [u64], told: u64, heard: [Vec<f32>], terms: [str]) -> str needs { std.tasks.Tasks } {
++fn Cohere.termed(m: Cohere, mut desk: Vec<Seen>, fed: [u64], told: u64, heard: [Vec<f32>], hotwords: [str]) -> str needs { std.tasks.Tasks } {
++    let names = ears.terms.Spoken.new(hotwords)
 +    let said = fed[told..]
 +    let words = m.written(said)
 +    let texts: Vec<str> = []
 +    for w in words { texts.push(w.text.clone()) }
-+    let bias = ears.bias.Bias.new(m.names, terms)
++    let bias = ears.bias.Bias.new(m.names, names.spoken)
 +    // the term to write from each piece on, and the piece after it.
 +    let put: Vec<Option<(u64, u64)>> = Vec.filled(said.len(), .None)
 +    let taken = Vec.filled<bool>(said.len(), false)
@@ -264,9 +266,15 @@ index 3fa3a8f..f527c9d 100644
 +    for s in desk { kept.push((s.k.clone(), s.v.clone())) }
 +    let looked: u64 = 0
 +    let good: Vec<(f32, u64, u64, u64)> = []
-+    for p in ears.terms.places(texts, terms) {
++    let tried: Vec<(u64, u64, u64)> = []
++    for p in ears.terms.places(texts, names) {
++        let term = names.of[p.term]
 +        let (a, b) = (words[p.from].from, words[p.to - 1].to)
-+        if p.same { good.push((1000.0, p.term, a, b)); continue }
++        if p.same { good.push((1000.0, term, a, b)); continue }
++        let again = false
++        for t in tried { if t.0 == term && t.1 == a && t.2 == b { again = true } }
++        if again { continue }
++        tried.push((term, a, b))
 +        if looked == ears.terms.PLACES { continue }
 +        looked += 1
 +        let to = std.num.min(b + ears.terms.AFTER, heard.len())
@@ -275,8 +283,8 @@ index 3fa3a8f..f527c9d 100644
 +        let after = said[b..std.num.min(to, said.len())].to_vec()
 +        if after.len() < to - b { after.push(m.end) }
 +        for f in bias.phrases {
-+            if f.of != p.term { continue }
-+            if m.instead(mut desk, kept, heard[a], told + a, f.next, after, was) is .Some(more) { good.push((more, p.term, a, b)) }
++            if names.of[f.of] != term { continue }
++            if m.instead(mut desk, kept, heard[a], told + a, f.next, after, was) is .Some(more) { good.push((more, term, a, b)) }
 +        }
 +    }
 +    // the surest first, and no piece twice
@@ -295,7 +303,7 @@ index 3fa3a8f..f527c9d 100644
 +        if put[i] is .Some((t, to)) {
 +            out.push(m.spelled(said[from..i]))
 +            out.push(" ")
-+            out.push(terms[t])
++            out.push(names.terms[t])
 +            from = to
 +            i = to
 +        } else { i += 1 }
@@ -343,7 +351,7 @@ index 3fa3a8f..f527c9d 100644
  }
  
  /// What it is told before it writes.
-@@ -178,8 +338,11 @@ pub fn Cohere.hear_all(m: Cohere, x: [f32], mut line: ears.line.Line, vad: [ears
+@@ -178,8 +345,11 @@ pub fn Cohere.hear_all(m: Cohere, x: [f32], mut line: ears.line.Line, vad: [ears
      out
  }
  
@@ -357,7 +365,7 @@ index 3fa3a8f..f527c9d 100644
      let out: Vec<u8> = []
      for id in said {
          let s = m.names[id]
-@@ -188,7 +351,7 @@ fn Cohere.spell(m: Cohere, said: [u64]) -> str {
+@@ -188,7 +358,7 @@ fn Cohere.spell(m: Cohere, said: [u64]) -> str {
              out.push(half(s.byte(3)) * 16 + half(s.byte(4)))
          } else { out.append_move(std.bytes.of_str(s.replace("▁", " "))) }
      }
@@ -366,7 +374,7 @@ index 3fa3a8f..f527c9d 100644
  }
  
  fn half(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else if c >= 'A' { c - 'A' + 10 } else { c - '0' } }
-@@ -240,9 +403,10 @@ pub fn Cohere.load(g: ears.gguf.Gguf, b: [u8]) -> Cohere needs { ears.card.Cards
+@@ -240,9 +410,10 @@ pub fn Cohere.load(g: ears.gguf.Gguf, b: [u8]) -> Cohere needs { ears.card.Cards
          })
      }
      let m = Cohere { ear, pen, names: g.pieces.clone(), before: Vec.new(), end: g.setting("tokenizer.ggml.eos_token_id", 1, all - 1)? }
@@ -690,10 +698,10 @@ index 56bd8b5..42fff62 100644
              let cols = if n - j0 < NR { n - j0 } else { NR }
 diff --git i/pkg/ears/ears/terms.blood w/pkg/ears/ears/terms.blood
 new file mode 100644
-index 0000000..8d21d3d
+index 0000000..304a199
 --- /dev/null
 +++ w/pkg/ears/ears/terms.blood
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,133 @@
 +//! Words the person uses (names, terms), put where the model heard something that sounds like them.
 +//!
 +//! The model first writes as it always does. Where what it wrote sounds like a term, it is asked how likely that
@@ -702,7 +710,7 @@ index 0000000..8d21d3d
 +namespace ears.terms
 +
 +/// By how much (natural logarithm) a term may be less likely than what was written, and still be kept.
-+pub const MARGIN: f32 = 9.0
++pub const MARGIN: f32 = 14.0
 +/// Further from a term than this, the sound is not even looked at: the part of its letters that differ.
 +const FAR: f32 = 0.45
 +/// Places looked at in one hearing: each costs a few steps of the model.
@@ -710,7 +718,7 @@ index 0000000..8d21d3d
 +/// Pieces after a term that must still follow well.
 +pub const AFTER: u64 = 3
 +
-+/// Words `from..to` of what was written, and the term that they sound like. `same`: already its letters.
++/// Words `from..to` of what was written, and which of the `spoken` they sound like. `same`: already its letters.
 +@derive(Copy)
 +pub struct Place { pub term: u64, pub from: u64, pub to: u64, pub far: f32, pub same: bool }
 +
@@ -779,8 +787,27 @@ index 0000000..8d21d3d
 +    n
 +}
 +
-+/// Where `words` sound like one of `terms`, the closest first. One that is there as it is listed is left alone.
-+pub fn places(words: [str], terms: [str]) -> Vec<Place> {
++/// Terms as they are written, and all that they may be heard as: a term itself, then what follows it after tabs.
++pub struct Spoken { pub terms: Vec<str>, pub spoken: Vec<str>, pub of: Vec<u64> }
++
++pub fn Spoken.new(lines: [str]) -> Spoken {
++    let all = Spoken { terms: Vec.new(), spoken: Vec.new(), of: Vec.new() }
++    for line in lines {
++        let first = true
++        for w in line.split("\t") {
++            if w.trim().is_empty() { continue }
++            if first { all.terms.push(w.trim().clone()) }
++            first = false
++            all.spoken.push(w.trim().clone())
++            all.of.push(all.terms.len() - 1)
++        }
++    }
++    all
++}
++
++/// Where `words` sound like one of `s.spoken`, the closest first. A term that is there as it is listed is left alone.
++pub fn places(words: [str], s: Spoken) -> Vec<Place> {
++    let terms = s.spoken
 +    let out: Vec<Place> = []
 +    for t in 0..terms.len() {
 +        let plain = letters(terms[t])
@@ -795,7 +822,7 @@ index 0000000..8d21d3d
 +                if !all.is_empty() { all.push(" ") }
 +                all.push(words[to - 1])
 +                // the term is there already: no wider place may take the words around it
-+                if all == terms[t] || all.ends_with(" ${terms[t]}") { best = .None; break }
++                if all == s.terms[s.of[t]] || all.ends_with(" ${s.terms[s.of[t]]}") { best = .None; break }
 +                let same = letters(all) == plain
 +                let far = if same { 0.0 } else { apart(sound(all), like) }
 +                if far > FAR || (!same && plain.len() < 4) { continue }
@@ -810,15 +837,15 @@ index 0000000..8d21d3d
 +}
 diff --git i/pkg/ears/ears/terms_test.blood w/pkg/ears/ears/terms_test.blood
 new file mode 100644
-index 0000000..45828ed
+index 0000000..cc9a60d
 --- /dev/null
 +++ w/pkg/ears/ears/terms_test.blood
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,32 @@
 +//! Where a term may have been said, from the words alone.
 +namespace ears.terms_test
 +
 +test "a term is looked for where the words sound like it" {
-+    let found = ears.terms.places(["on", "Amarchy", "and", "G", "three", "code"], ["Omarchy", "T3 Code"])
++    let found = ears.terms.places(["on", "Amarchy", "and", "G", "three", "code"], ears.terms.Spoken.new(["Omarchy", "T3 Code"]))
 +    let (a, b) = (false, false)
 +    for p in found {
 +        if p.term == 0 && p.from == 1 && p.to == 2 { a = true }
@@ -829,13 +856,22 @@ index 0000000..45828ed
 +}
 +
 +test "the letters of a term need no second hearing, and the term itself no change" {
-+    let found = ears.terms.places(["Open", "Code"], ["OpenCode"])
++    let found = ears.terms.places(["Open", "Code"], ears.terms.Spoken.new(["OpenCode"]))
 +    assert found[0].same && found[0].from == 0 && found[0].to == 2
-+    assert ears.terms.places(["use", "OpenCode"], ["OpenCode"]).is_empty()
++    assert ears.terms.places(["use", "OpenCode"], ears.terms.Spoken.new(["OpenCode"])).is_empty()
 +}
 +
 +test "ordinary words are far from a term" {
-+    assert ears.terms.places(["three", "oranges", "and", "some", "bread"], ["Omarchy", "Hyprland", "Redis"]).is_empty()
++    assert ears.terms.places(["three", "oranges", "and", "some", "bread"], ears.terms.Spoken.new(["Omarchy", "Hyprland", "Redis"])).is_empty()
++}
++
++test "a term is looked for by what it sounds like too, and counts as one" {
++    let s = ears.terms.Spoken.new(["Hex", "Omarchy\tOmarshi"])
++    assert s.terms.len() == 2 && s.spoken.len() == 3 && s.of[2] == 1
++    let found = ears.terms.places(["no", "Omarshy", "laptop"], s)
++    assert s.of[found[0].term] == 1 && found[0].from == 1 && found[0].to == 2
++    assert ears.terms.places(["an", "Omarshi", "laptop"], s)[0].same
++    assert ears.terms.places(["an", "Omarchy", "laptop"], s).is_empty()
 +}
 diff --git i/workspace.blood w/workspace.blood
 index 3705c1f..6074c3b 100644

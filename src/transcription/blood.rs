@@ -210,6 +210,19 @@ fn languages(options: &transcribe_cpp::RunOptions) -> String {
     codes.join(",")
 }
 
+/// The terms as blood-stt reads them: each with its "sounds like" spellings
+/// after it, a tab before each, so a term said unlike it is written is still
+/// found in the audio.
+pub(crate) fn lines(mut terms: Vec<String>, sounds_like: &[(usize, String)]) -> Vec<String> {
+    for (index, spelling) in sounds_like {
+        if let Some(term) = terms.get_mut(*index) {
+            term.push('\t');
+            term.push_str(spelling);
+        }
+    }
+    terms
+}
+
 /// The language's code on the first line, the text after it.
 fn answer(out: &str) -> Option<(Option<String>, String)> {
     let (language, text) = out.split_once('\n')?;
@@ -239,6 +252,13 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.to_string().contains("cannot be read"), "{error}");
+    }
+
+    #[test]
+    fn a_term_carries_its_spellings() {
+        let terms = vec!["Hex".to_owned(), "Omarchy".to_owned()];
+        let spellings = [(1, "Omarshi".to_owned()), (1, "Omachi".to_owned())];
+        assert_eq!(lines(terms, &spellings), ["Hex", "Omarchy\tOmarshi\tOmachi"]);
     }
 
     #[test]
