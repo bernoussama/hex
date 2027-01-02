@@ -296,7 +296,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "learn_from_corrections",
         Kind::Bool,
-        "Add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; on by default, nothing leaves this Mac (macOS)",
+        "Add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; on by default, nothing leaves this computer (macOS, Linux)",
     ),
     read_only(
         "transcription_recents",

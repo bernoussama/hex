@@ -110,6 +110,8 @@ fn session_options(device_type: transcribe_cpp::DeviceType) -> transcribe_cpp::S
 enum RunKind {
     /// A transcript for dictation, a meeting, or the local API.
     Transcript,
+    /// The same when only its text is read, so its times may be missing.
+    Text,
     /// A warm-up: the weights come back onto the device before audio arrives.
     Warmup,
 }
@@ -120,7 +122,7 @@ impl RunKind {
     /// its 256-token cap on every warm-up, which costs seconds and warms
     /// nothing extra (#1568). Live streams already skip the prompt.
     fn takes_vocabulary(self) -> bool {
-        matches!(self, Self::Transcript)
+        matches!(self, Self::Transcript | Self::Text)
     }
 
     /// Whether a decode that stopped at its output limit still counts as a
@@ -239,6 +241,10 @@ pub(crate) struct OfflineGgufSession {
     /// What a dictation's whole-clip run on Auto can be limited to (Labs ›
     /// Only my languages); `None` for a model or language that can't be.
     languages: Option<crate::transcription::auto_languages::ModelLanguages>,
+    /// What hears text-only runs instead of `session`, with the vocabulary
+    /// (Cohere Transcribe 2 on the CPU, where its library is installed).
+    #[cfg(target_os = "linux")]
+    blood: Option<crate::transcription::blood::BloodEar>,
 }
 
 impl OfflineGgufSession {
@@ -271,7 +277,59 @@ impl OfflineGgufSession {
             stream_path: None,
             supports_streaming,
             languages: None,
+            #[cfg(target_os = "linux")]
+            blood: None,
         })
+    }
+
+    /// Hears text-only runs through blood-stt when this is its model, on the
+    /// CPU, and its library is installed.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn use_blood(&mut self, model_path: &Path) {
+        let on_cpu = self.model.device().is_ok_and(|device| {
+            !matches!(
+                device.device_type,
+                transcribe_cpp::DeviceType::Gpu | transcribe_cpp::DeviceType::Igpu
+            )
+        });
+        if self.architecture == "cohere_v2" && on_cpu {
+            self.blood = crate::transcription::blood::BloodEar::load(model_path);
+        }
+    }
+
+    /// `samples` heard by blood-stt: `None` when this run wants times, or
+    /// when it isn't in use or failed, which leaves the run to `session`.
+    #[cfg(target_os = "linux")]
+    fn hear_with_blood(
+        &self,
+        samples: &[f32],
+        options: &transcribe_cpp::RunOptions,
+        kind: RunKind,
+    ) -> Option<transcribe_cpp::Transcript> {
+        if !matches!(kind, RunKind::Text) {
+            return None;
+        }
+        let blood = self.blood.as_ref()?;
+        let terms = crate::dictation::vocabulary::transcription_bias()
+            .map(|(terms, bias)| crate::transcription::blood::lines(terms, &bias.sounds_like))
+            .unwrap_or_default();
+        match blood.hear(samples, options, &terms) {
+            Ok(transcript) => Some(transcript),
+            Err(error) => {
+                tracing::warn!(%error, "blood-stt failed; using transcribe.cpp for this run");
+                None
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn hear_with_blood(
+        &self,
+        _samples: &[f32],
+        _options: &transcribe_cpp::RunOptions,
+        _kind: RunKind,
+    ) -> Option<transcribe_cpp::Transcript> {
+        None
     }
 
     /// Lets a dictation's whole-clip runs on Auto be limited to the chosen
@@ -606,7 +664,7 @@ impl OfflineGgufSession {
         };
         // Labs › Only my languages; a warm-up is left alone.
         let (options, limit) = match kind {
-            RunKind::Transcript => self.with_auto_languages(options),
+            RunKind::Transcript | RunKind::Text => self.with_auto_languages(options),
             RunKind::Warmup => (options, None),
         };
         // Parakeet's engine bias already writes a term in place of an exact
@@ -619,37 +677,39 @@ impl OfflineGgufSession {
             kind,
             crate::dictation::vocabulary::corrects_spellings_only(),
         );
-        let result = salvage_recoverable_outcome(session.run(samples, &options), kind).map(
-            |mut transcript| {
-                // Only the vocabulary sets a prompt, and a warm-up leaves it
-                // out, so it has no echo to drop; reading the effective
-                // options keeps that true by construction.
-                if let Some(prompt) = &options.prompt {
-                    drop_prompt_echo(&mut transcript, prompt);
-                }
-                if let (Some(languages), Some(limit)) = (&self.languages, &limit) {
-                    languages.heard(
-                        limit,
-                        &crate::transcription::auto_languages::pick(&transcript),
-                    );
-                }
-                drop_subtitle_credit(&mut transcript);
-                tidy_cjk_spacing(&mut transcript);
-                if correct_spellings {
-                    crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
-                }
-                if kind.takes_vocabulary() {
-                    // Labs › Sound-alike vocabulary, for every model.
-                    let language = transcript
-                        .language
-                        .clone()
-                        .or_else(|| options.language.clone())
-                        .unwrap_or_default();
-                    crate::dictation::vocabulary::correct_sound_alikes(&mut transcript, &language);
-                }
-                transcript
-            },
-        );
+        let heard = match self.hear_with_blood(samples, &options, kind) {
+            Some(transcript) => Ok(transcript),
+            None => session.run(samples, &options),
+        };
+        let result = salvage_recoverable_outcome(heard, kind).map(|mut transcript| {
+            // Only the vocabulary sets a prompt, and a warm-up leaves it
+            // out, so it has no echo to drop; reading the effective
+            // options keeps that true by construction.
+            if let Some(prompt) = &options.prompt {
+                drop_prompt_echo(&mut transcript, prompt);
+            }
+            if let (Some(languages), Some(limit)) = (&self.languages, &limit) {
+                languages.heard(
+                    limit,
+                    &crate::transcription::auto_languages::pick(&transcript),
+                );
+            }
+            drop_subtitle_credit(&mut transcript);
+            tidy_cjk_spacing(&mut transcript);
+            if correct_spellings {
+                crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
+            }
+            if kind.takes_vocabulary() {
+                // Labs › Sound-alike vocabulary, for every model.
+                let language = transcript
+                    .language
+                    .clone()
+                    .or_else(|| options.language.clone())
+                    .unwrap_or_default();
+                crate::dictation::vocabulary::correct_sound_alikes(&mut transcript, &language);
+            }
+            transcript
+        });
         drop(session);
         if result.is_ok()
             || (kind.counts_when_truncated()
@@ -704,7 +764,7 @@ impl OfflineGgufSession {
             max_audio_samples.filter(|&max_samples| samples.len() > max_samples)
         else {
             return self
-                .run(samples, options)
+                .run_as(samples, options, RunKind::Text)
                 .map(|transcript| Heard::new(transcript.text, transcript.language))
                 .wrap_err("transcription failed");
         };
@@ -725,7 +785,9 @@ impl OfflineGgufSession {
             }
             let mut chunk = samples.to_vec();
             crate::dictation::pad_for_parakeet(&mut chunk);
-            let transcript = self.run(&chunk, options).wrap_err("transcription failed")?;
+            let transcript = self
+                .run_as(&chunk, options, RunKind::Text)
+                .wrap_err("transcription failed")?;
             let text = transcript.text.trim();
             if !text.is_empty() && hearing.keeps(text) {
                 output.push(text.to_string());
@@ -1034,7 +1096,7 @@ fn salvage_recoverable_outcome(
         Err(transcribe_cpp::Error::OutputTruncated {
             message,
             partial: Some(partial),
-        }) if matches!(kind, RunKind::Transcript) => {
+        }) if kind.takes_vocabulary() => {
             tracing::warn!(
                 %message,
                 "transcription output hit the generation cap; salvaging partial transcript"

@@ -551,7 +551,7 @@ fn installs_that_never_update_hide_the_update_channel() {
 
 #[test]
 fn the_interface_language_menu_is_system_first_then_alphabetical() {
-    let mut rt = runtime("portal", true, GOLDEN_SIZE);
+    let mut rt = runtime("portal", true, TALL_SIZE);
     let ordered = crate::desktop::i18n::language_menu_order();
     assert_eq!(ordered[0], (None, "System"));
     let deutsch = ordered
@@ -4764,7 +4764,7 @@ fn the_vocabulary_row_says_when_the_model_ignores_the_list() {
 #[test]
 fn the_sound_sets_sheet_plays_and_chooses_sets() {
     use crate::feedback::SoundSet;
-    let mut rt = runtime("portal", true, GOLDEN_SIZE);
+    let mut rt = runtime("portal", true, TALL_SIZE);
     rt.state.settings.sound_effects = false;
     rt.state.settings.sound_effect_volume = 0.23;
     assert_eq!(rt.state.settings.sound_theme, SoundSet::Classic);

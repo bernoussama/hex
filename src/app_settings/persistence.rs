@@ -535,8 +535,10 @@ fn keep_unknown(saved: &mut Value, original: &Value, known: &Value) {
     {
         for (key, value) in original {
             match known.get(key) {
+                // A key being saved is a known one left out while empty, such
+                // as `vocabulary`.
                 None if !value.is_null() => {
-                    saved.insert(key.clone(), value.clone());
+                    saved.entry(key.clone()).or_insert_with(|| value.clone());
                 }
                 None => {}
                 Some(known) => {

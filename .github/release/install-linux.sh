@@ -4,11 +4,11 @@ set -eu
 # Installs Hex from the Anomaly release service (docs/plans/release-service.md):
 # the stable manifest names the linux-x64 or linux-arm64 executable with its
 # size and SHA-256, and install.json marks the install as one Hex updates itself.
-# Anomaly's ed25519 Linux release key (.github/release/linux-signing.pub):
+# This fork's ed25519 Linux release key (.github/release/linux-signing.pub):
 # every executable must carry its signature as the release's <target>-sig
 # file, over "anomaly.hex.linux-artifact.v1\n<sha256>\n".
-signing_key=MCowBQYDK2VwAyEAv60C5iII/xRLXJ0hx+ecfBbGkEKZpDfYVzAwB81P99g=
-origin=${HEX_RELEASE_BASE_URL:-https://anoma.ly/release}
+signing_key=MCowBQYDK2VwAyEAfzhLKCl1aqUgJJL6D8i87CSLNT5hUAjvKgMhFdvfSSo=
+origin=${HEX_RELEASE_BASE_URL:-https://github.com/bernoussama/hex/releases/download}
 origin=${origin%/}
 # HEX_INSTALL_CHANNEL=dev installs the newest dev build and keeps the
 # install on the Dev update channel; =stable requires the stable release.

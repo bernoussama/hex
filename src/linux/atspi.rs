@@ -14,28 +14,28 @@ use std::time::Duration;
 use url::Url;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant};
 
-const REGISTRY: &str = "org.a11y.atspi.Registry";
-const ROOT: &str = "/org/a11y/atspi/accessible/root";
-const NULL: &str = "/org/a11y/atspi/null";
-const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
-const STATE_ACTIVE: u32 = 1;
+pub(super) const REGISTRY: &str = "org.a11y.atspi.Registry";
+pub(super) const ROOT: &str = "/org/a11y/atspi/accessible/root";
+pub(super) const NULL: &str = "/org/a11y/atspi/null";
+pub(super) const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+pub(super) const STATE_ACTIVE: u32 = 1;
 const STATE_SHOWING: u32 = 25;
 const ROLE_DOCUMENT_WEB: u32 = 95;
-const MATCH_ALL: i32 = 1;
+pub(super) const MATCH_ALL: i32 = 1;
 const MATCH_ANY: i32 = 2;
-const SORT_CANONICAL: u32 = 1;
+pub(super) const SORT_CANONICAL: u32 = 1;
 const TREE_INORDER: u32 = 2;
 /// How many browser-internal documents a page search steps past.
 const MAX_DOCUMENT_STEPS: usize = 8;
-const COLLECTION: &str = "org.a11y.atspi.Collection";
+pub(super) const COLLECTION: &str = "org.a11y.atspi.Collection";
 const CALL_TIMEOUT: Duration = Duration::from_millis(150);
 const DEADLINE: Duration = Duration::from_millis(400);
 
-type Reference = (String, OwnedObjectPath);
+pub(super) type Reference = (String, OwnedObjectPath);
 
 /// An AT-SPI collection match rule: states, attributes, roles, and
 /// interfaces, each with its match type, then whether to invert.
-type MatchRule = (
+pub(super) type MatchRule = (
     Vec<i32>,
     i32,
     HashMap<String, String>,
@@ -80,7 +80,7 @@ pub(crate) fn focused_window(hint: &WindowHint) -> Option<AccessibleWindow> {
 }
 
 /// The desktop accessibility bus, when one is running.
-async fn accessibility_bus() -> Option<Connection> {
+pub(super) async fn accessibility_bus() -> Option<Connection> {
     let session = Connection::session().await.ok()?;
     let address: String = call(
         &session,
@@ -373,13 +373,13 @@ fn document_rule() -> MatchRule {
 }
 
 /// AT-SPI's bit-array encoding of one member across `WORDS` 32-bit words.
-fn bitset<const WORDS: usize>(member: u32) -> Vec<i32> {
+pub(super) fn bitset<const WORDS: usize>(member: u32) -> Vec<i32> {
     let mut words = vec![0_i32; WORDS];
     words[(member / 32) as usize] = (1_u32 << (member % 32)).cast_signed();
     words
 }
 
-fn has_state(states: &[u32], state: u32) -> bool {
+pub(super) fn has_state(states: &[u32], state: u32) -> bool {
     states
         .get((state / 32) as usize)
         .is_some_and(|word| word & (1 << (state % 32)) != 0)
@@ -395,7 +395,7 @@ fn web_url(attributes: &HashMap<String, String>) -> Option<Url> {
         .find(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
-async fn call<B, R>(
+pub(super) async fn call<B, R>(
     bus: &Connection,
     destination: &str,
     path: &str,

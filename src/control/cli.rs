@@ -12,6 +12,7 @@ mod completions;
 mod embedded;
 mod human;
 mod launch;
+mod learn;
 mod local_models;
 mod meeting_import;
 mod prepare;
@@ -410,6 +411,13 @@ pub enum VocabularyCommand {
         #[command(flatten)]
         output: Output,
     },
+    /// Learn names from a dictation you corrected: the corrected text, or
+    /// standard input, is compared with your latest dictations.
+    Learn {
+        text: Option<String>,
+        #[command(flatten)]
+        output: Output,
+    },
     /// Remove a term and its spellings.
     Remove {
         term: String,
@@ -549,6 +557,7 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
                 },
                 output,
             ),
+            VocabularyCommand::Learn { text, output } => learn_vocabulary(text, output),
             VocabularyCommand::Remove { term, output } => {
                 send(ControlCommand::VocabularyRemove { term }, output)
             }
@@ -576,6 +585,44 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
         ControlCli::Experiments { .. } => report(crate::labs::run_retired_experiments()),
         ControlCli::Annotate { command } => capture(command),
     }
+}
+
+/// `hex vocabulary learn`: what the correction teaches, added one term at a
+/// time by the running Hex.
+fn learn_vocabulary(text: Option<String>, output: Output) -> u8 {
+    let taught = learn::corrected(text)
+        .map_err(color_eyre::Report::from)
+        .and_then(|corrected| {
+            let known = crate::app_settings::AppSettings::read()?.vocabulary;
+            Ok(learn::taught(
+                &learn::recent_dictations()?,
+                &corrected,
+                &known,
+            ))
+        });
+    let taught = match taught {
+        Ok(taught) => taught,
+        Err(error) => return fail(&format!("{error:#}")),
+    };
+    if taught.is_empty() {
+        return print(
+            ControlReply::unchanged("Found no corrected name in that text"),
+            output,
+        );
+    }
+    taught
+        .into_iter()
+        .map(|(term, misheard)| {
+            send(
+                ControlCommand::VocabularyAdd {
+                    term,
+                    sounds_like: misheard.into_iter().collect(),
+                },
+                output,
+            )
+        })
+        .max()
+        .unwrap_or_default()
 }
 
 /// `hex model install`: the running Hex downloads in the background;
